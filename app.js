@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.11.0';
+const APP_VERSION='0.12.0';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -110,11 +110,12 @@ async function init(){
   [state.workouts,state.templates,state.programs,state.customExercises]=await Promise.all(['workouts','templates','programs','customExercises'].map(s=>DB.getAll(s)));
   await migrateExerciseOrder();
   await repairExerciseGroups();
-  const [active,themePreference,undoKey]=await Promise.all([
+  const [active,themePreference,pin,undoKey]=await Promise.all([
     DB.get('settings','activeWorkout'),DB.get('settings','themePreference'),
-    req(DB.store('settings').getKey('beforeRestore'))
+    DB.get('settings','pinnedProgramId'),req(DB.store('settings').getKey('beforeRestore'))
   ]);
   state.canUndoRestore=!!undoKey;
+  state.pinnedProgramId=pin?.value;
   if(active?.value){state.active=active.value;if(normalizeExerciseOrder(state.active))await DB.put('settings',{...active,value:state.active});state.activeStartedAt=new Date(state.active.startedAt).getTime();}
   state.theme=THEMES[themePreference?.value]?themePreference.value:'default';
   // Normalize retired or malformed saved preferences without touching any workout data.
@@ -222,13 +223,27 @@ function workoutCalories(w){const v=Number(w?.calories??w?.kcal);return Number.i
 function workoutMeta(w){const parts=[];const duration=durationSeconds(w);if(duration!=null)parts.push(durationLabel(duration));parts.push(`${nfmt(workoutVolume(w))} кг`);const kcal=workoutCalories(w);if(kcal!=null)parts.push(`${nfmt(kcal)} ккал`);else parts.push(`${w.exercises?.length||0} упр.`);return parts.join(' · ')}
 
 function activeWorkoutBanner(){if(!state.active||state.screen==='workout')return '';const progress=workoutSetProgress(state.active);return `<button class="active-workout-banner" data-action="resume" aria-label="Продолжить активную тренировку ${esc(state.active.name)}"><span class="active-workout-indicator" aria-hidden="true"></span><span class="active-workout-copy"><strong>Активная тренировка</strong><small>${esc(state.active.name)} · ${progress.completed}/${progress.total} подходов</small></span><span class="active-workout-resume">Продолжить ›</span></button>`}
-function shell(content,title,sub,hideNav=false){const back=state.screen==='workout'&&!state.active?.editingWorkoutId?'<button class="icon-btn workout-back" data-action="hide-workout" aria-label="Вернуться в меню">‹</button>':'';return `<main class="app-shell"><header class="topbar">${back}<div class="grow"><h1>${esc(title)}</h1><div class="subtitle">${esc(sub||'')}</div></div></header>${activeWorkoutBanner()}${content}${hideNav?'':nav()}</main>`}
-function nav(){const items=[['diary','◫','Дневник'],['analytics','▥','Аналитика'],['templates','▤','Шаблоны'],['programs','▦','Программы'],['exercises','⌕','Упражнения'],['settings','⚙','Настройки']];return `<nav class="nav">${items.map(([id,ico,label])=>`<button data-nav="${id}" class="${state.screen===id?'active':''}"><span class="ico">${ico}</span>${label}</button>`).join('')}</nav>`}
+function shell(content,title,sub,hideNav=false){
+  const back=state.screen==='workout'&&!state.active?.editingWorkoutId?'<button class="icon-btn workout-back" data-action="hide-workout" aria-label="Вернуться в меню">‹</button>':'';
+  const settings=!hideNav&&state.screen!=='settings'?'<button class="icon-btn settings-gear" data-nav="settings" aria-label="Настройки">⚙︎</button>':'';
+  const library=['templates','exercises'].includes(state.screen)?`<div class="library-tabs">${[['templates','Шаблоны'],['exercises','Упражнения']].map(([id,label])=>`<button data-nav="${id}" aria-pressed="${state.screen===id}">${label}</button>`).join('')}</div>`:'';
+  return `<main class="app-shell"><header class="topbar">${back}<div class="grow"><h1>${esc(title)}</h1>${sub?`<div class="subtitle">${esc(sub)}</div>`:''}</div>${settings}</header>${activeWorkoutBanner()}${library}${content}${hideNav?'':nav()}</main>`;
+}
+function nav(){
+  const items=[
+    ['diary','Дневник','M4 3h16v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 1-2M3 19a2 2 0 0 1 2-2h15M8 3v14'],
+    ['programs','Программы','M4 5h4v4H4zM4 15h4v4H4zM12 7h8M12 17h8'],
+    ['analytics','Аналитика','M4 20V10m8 10V4m8 16v-7'],
+    ['templates','Библиотека','M3 4h5v16H3zM11 4v16m4-15 4-1 3 15-4 1z']
+  ];
+  const section=state.screen==='exercises'?'templates':state.screen;
+  return `<nav class="nav">${items.map(([id,label,path])=>`<button data-nav="${id}" ${section===id?'class="active" aria-current="page"':''}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>${label}</button>`).join('')}</nav>`;
+}
 const SECTION_INFO={
-  diary:{summary:'История тренировок и быстрый старт новой сессии.',details:'Здесь видны завершённые тренировки по неделям: название, дата, длительность, объём и упражнения. Открой запись, чтобы посмотреть подходы или отредактировать её; смахни карточку влево, чтобы повторить или удалить тренировку. Новая тренировка и повтор сохраняются на устройстве сразу.'},
+  diary:{summary:'История по неделям и быстрый старт.',details:'Нажми на название программы, чтобы открыть её ступени, или начни следующую тренировку кнопкой внизу. Через «+» можно выбрать другую программу, пустую тренировку, повтор или шаблон. Смахни запись влево, чтобы повторить или удалить её.'},
   analytics:{summary:'Динамика нагрузки по завершённым тренировкам.',details:'Показатели, графики и личные рекорды рассчитываются из записей дневника. Выбери период, шаблон или упражнение, чтобы увидеть тренировки, подходы, повторения, объём и изменения относительно прошлого периода. Незавершённые подходы в расчёты не попадают.'},
   templates:{summary:'Заготовки тренировок для быстрого старта.',details:'В шаблоне хранятся упражнения, плановые подходы, веса и повторения, а также тип обычной или круговой тренировки. Создавай и редактируй шаблоны здесь, затем нажимай «Старт», чтобы начать тренировку с этими данными.'},
-  programs:{summary:'План тренировок по последовательным ступеням.',details:'Программа объединяет шаблоны в ступени и показывает прогресс по завершённым тренировкам и, при настройке, сроку. Можно начать тренировку из текущей ступени, добавить подходящую запись из истории и вручную перейти дальше, когда условия выполнены. Переход никогда не происходит автоматически.'},
+  programs:{summary:'Планы тренировок и текущие ступени.',details:'Закрепи программу в дневнике. Нажми на название тренировки для просмотра или на ▶ для старта. После завершения следующая тренировка выбирается по порядку. Перейти к следующей ступени можно и досрочно. Результат предыдущей сохранится.'},
   exercises:{summary:'Библиотека упражнений для тренировок и шаблонов.',details:'Здесь доступны встроенные и добавленные вами упражнения с группами мышц. Используйте поиск и фильтр по группе, чтобы быстрее найти нужное упражнение; кнопка сверху создаёт своё упражнение для последующего выбора в тренировках и шаблонах.'},
   settings:{summary:'Хранение данных и резервные копии.',details:'FitTrack сохраняет данные на устройстве. Подключи GitHub для автоматических копий. Для переноса из старой версии выбери полный файл JSON.'}
 };
@@ -236,8 +251,32 @@ function sectionInfo(section){const item=SECTION_INFO[section];if(!item)return '
 
 function clearExerciseDragGhosts(){document.querySelectorAll('.exercise-drag-ghost').forEach(ghost=>ghost.remove())}
 function render(){clearExerciseDragGhosts();clearInterval(state.workoutTimer);clearInterval(state.restTimer);if(state.screen==='workout'&&state.active)renderWorkout();else if(state.screen==='analytics')renderAnalytics();else if(state.screen==='templates')renderTemplates();else if(state.screen==='programs')renderPrograms();else if(state.screen==='exercises')renderExercises();else if(state.screen==='settings')renderSettings();else renderDiary(); bindGlobal()}
-function bindGlobal(){app.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{state.screen=b.dataset.nav;render()});app.querySelector('[data-action="resume"]')?.addEventListener('click',()=>{state.screen='workout';render()});app.querySelector('[data-action="hide-workout"]')?.addEventListener('click',hideActiveWorkout);app.querySelectorAll('[data-count-history]').forEach(button=>button.onclick=()=>openProgramHistoryPicker(button.dataset.countHistory))}
+function bindGlobal(){
+  app.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{
+    state.screen=b.dataset.nav;selectedProgramId=null;showStages=false;
+    render();window.scrollTo(0,0);
+  });
+  app.querySelector('[data-action="resume"]')?.addEventListener('click',()=>{state.screen='workout';render();window.scrollTo(0,0)});
+  app.querySelector('[data-action="hide-workout"]')?.addEventListener('click',hideActiveWorkout);
+  app.querySelectorAll('[data-advance-program]').forEach(b=>b.onclick=()=>advanceProgram(b.dataset.advanceProgram));
+  app.querySelectorAll('[data-count-history]').forEach(b=>b.onclick=()=>openProgramHistoryPicker(b.dataset.countHistory));
+}
 
+function diaryLaunch(){
+  if(state.active)return '';
+  const program=pinnedProgram(ongoingPrograms());
+  if(!program)return '<button class="fab" data-action="new-workout" aria-label="Новая тренировка">+</button>';
+  const {stage,template}=stageLaunch(program),count=stageProgress(state.workouts,program,stage);
+  const ready=stageIsReady(state.workouts,program,stage);
+  const action=ready?`data-advance-program="${esc(program.id)}"`:launchAttrs(program,stage,template);
+  const title=ready?(nextProgramStage(program,stage)?'Перейти к следующей ступени':'Завершить программу'):template?.name||'Своя тренировка';
+  return `<section class="diary-dock">
+    <button class="dock-plan" data-nav="programs"><strong>${esc(program.name)}</strong><span>${esc(stage.name)}</span><small>${count.completed} из ${count.target} ›</small></button>
+    ${stageMeter(count)}
+    <div class="row"><button class="btn primary dock-go" ${action}><span aria-hidden="true">${ready?'✓':'▶'}</span><span class="grow"><small>${ready?'Ступень выполнена':'Начать по программе'}</small><strong>${esc(title)}</strong></span></button>
+    <button class="btn dock-plus" data-action="new-workout" aria-label="Выбрать тренировку">+</button></div>
+  </section>`;
+}
 function renderDiary(){
   const sorted=[...state.workouts].filter(w=>!w.deletedAt).sort((a,b)=>new Date(b.startedAt)-new Date(a.startedAt));
   const today=new Date();const monday=new Date(today);const wd=(today.getDay()+6)%7;monday.setDate(today.getDate()-wd);
@@ -247,8 +286,9 @@ function renderDiary(){
   const workoutCard=w=>`<div class="workout-swipe" data-swipe-row data-workout-id="${w.id}"><div class="swipe-actions"><button class="swipe-action swipe-delete" data-swipe-delete="${w.id}" aria-label="Удалить тренировку"><span class="swipe-icon">⌫</span><span>Удалить</span></button><button class="swipe-action swipe-repeat" data-swipe-repeat="${w.id}" aria-label="Повторить тренировку"><span class="swipe-icon">↻</span><span>Повторить</span></button></div><article class="card workout-card diary-workout-card" style="--workout-color:${w.color||COLORS[0]}" data-open-workout="${w.id}"><span class="diary-color-bar" style="background:${w.color||COLORS[0]}"></span><div class="grow"><div class="workout-title diary-workout-title">${esc(w.name)}</div><div class="diary-workout-meta">${esc(shortDayName(w.startedAt))} · ${esc(workoutMeta(w))}</div></div></article></div>`;
   const cards=groups.length?groups.map(g=>`<section class="diary-week"><div class="diary-week-head"><h2 class="diary-week-title">${esc(weekLabel(g.monday))}</h2><span class="diary-week-count">${pluralWorkouts(g.items.length)}</span></div><div class="stack diary-workout-stack">${g.items.map(workoutCard).join('')}</div></section>`).join(''):`<div class="empty">История пока пустая.<br><button class="btn" style="margin-top:12px" data-nav="settings">Восстановить из копии</button></div>`;
   const notice=programCompletionNotice?`<div class="notice program-completion-notice"><strong>${esc(programCompletionNotice.title)}</strong><br>${esc(programCompletionNotice.text)}</div>`:'';programCompletionNotice=null;
-  app.innerHTML=shell(`<div class="calendar">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(x=>`<span>${x}</span>`).join('')}${days.map(d=>`<button class="${d.toDateString()===today.toDateString()?'today':''}">${d.getDate()}</button>`).join('')}</div>${notice}<button class="notice" data-nav="settings" id="backup-warning" ${backupError?'':'hidden'}>${esc(backupError)}</button>${sectionInfo('diary')}<div class="diary-weeks">${cards}</div><button class="fab" data-action="new-workout" aria-label="Новая тренировка">+</button>`,'Дневник',new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric'}).format(today));
-  app.querySelector('[data-action="new-workout"]').onclick=openNewWorkoutMenu;
+  app.innerHTML=shell(`<div class="calendar">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(x=>`<span>${x}</span>`).join('')}${days.map(d=>`<button class="${d.toDateString()===today.toDateString()?'today':''}">${d.getDate()}</button>`).join('')}</div>${notice}<button class="notice" data-nav="settings" id="backup-warning" ${backupError?'':'hidden'}>${esc(backupError)}</button>${sectionInfo('diary')}<div class="diary-weeks">${cards}</div>${diaryLaunch()}`,'Дневник',new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric'}).format(today));
+  app.querySelector('[data-action="new-workout"]')?.addEventListener('click',openNewWorkoutMenu);
+  bindProgramLaunches(app);
   bindDiarySwipes();
 }
 
@@ -314,7 +354,14 @@ function bindDiarySwipes(){
 
 function openNewWorkoutMenu(){
   if(activeWorkoutExists())return;
-  modal(`<div class="sheet-label">Начать тренировку</div><div class="sheet-menu"><button class="sheet-option" data-modal-action="blank-workout">Новая тренировка</button><button class="sheet-option" data-modal-action="repeat-workout">Повторить тренировку</button><button class="sheet-option" data-modal-action="choose-template">Использовать шаблон</button></div><button class="sheet-cancel" data-modal-action="cancel">Отменить</button>`,m=>{
+  const programs=ongoingPrograms(),pinned=pinnedProgram(programs);
+  const choices=programs.sort((a,b)=>Number(b===pinned)-Number(a===pinned)).map(p=>{
+    const {stage,template}=stageLaunch(p);
+    return `<button class="sheet-option plan-option" ${launchAttrs(p,stage,template)}><span class="grow"><strong>${esc(template?.name||'Своя тренировка')}</strong><small>${esc(p.name)} · ${esc(stage.name)}</small></span><b>Старт</b></button>`;
+  }).join('');
+  const planMenu=choices?`<div class="sheet-label">По программе</div><div class="sheet-menu">${choices}</div>`:'';
+  modal(`${planMenu}<div class="sheet-label">${choices?'Вне программы':'Начать тренировку'}</div><div class="sheet-menu"><button class="sheet-option" data-modal-action="blank-workout">Пустая тренировка</button><button class="sheet-option" data-modal-action="repeat-workout">Повторить тренировку</button><button class="sheet-option" data-modal-action="choose-template">Использовать шаблон</button></div><button class="sheet-cancel" data-modal-action="cancel">Отменить</button>`,m=>{
+    bindProgramLaunches(m);
     m.querySelector('[data-modal-action="cancel"]').onclick=closeModal;
     m.querySelector('[data-modal-action="blank-workout"]').onclick=()=>{closeModal();startBlankWorkout()};
     m.querySelector('[data-modal-action="repeat-workout"]').onclick=()=>{closeModal();openRepeatWorkoutPicker()};
@@ -333,7 +380,7 @@ function openRepeatWorkoutPicker(){
 
 function openTemplateWorkoutPicker(){
   const templates=state.templates.filter(t=>!t.deletedAt);
-  const list=templates.length?templates.map(t=>`<button class="list-item workout-choice" data-new-from-template="${t.id}"><span class="row grow"><span class="template-color" style="height:38px;background:${t.color||COLORS[0]}"></span><span><span style="display:block">${esc(t.name)}</span><span class="subtitle">${t.mode==='circuit'?`${t.rounds||1} круг. · отдых ${timeMMSS(t.roundRestSeconds||120)}`:`${t.exercises?.length||0} упражнений`}</span></span></span><span>›</span></button>`).join(''):`<div class="empty">Шаблонов пока нет. Их можно создать во вкладке «Шаблоны».</div>`;
+  const list=templates.length?templates.map(t=>`<button class="list-item workout-choice" data-new-from-template="${t.id}"><span class="row grow"><span class="template-color" style="height:38px;background:${t.color||COLORS[0]}"></span><span><span style="display:block">${esc(t.name)}</span><span class="subtitle">${t.mode==='circuit'?`${t.rounds||1} круг. · отдых ${timeMMSS(t.roundRestSeconds||120)}`:`${t.exercises?.length||0} упражнений`}</span></span></span><span>›</span></button>`).join(''):`<div class="empty">Шаблонов пока нет. Их можно создать в «Библиотеке» → «Шаблоны».</div>`;
   modal(`<h2>Использовать шаблон</h2><div class="card">${list}</div><button class="btn full" style="margin-top:10px" data-modal-action="back">Назад</button>`,m=>{
     m.querySelector('[data-modal-action="back"]').onclick=()=>{closeModal();openNewWorkoutMenu()};
     m.querySelectorAll('[data-new-from-template]').forEach(b=>b.onclick=()=>{const t=state.templates.find(x=>x.id===b.dataset.newFromTemplate);if(!t)return;closeModal();startFromTemplate(t)});
@@ -341,8 +388,8 @@ function openTemplateWorkoutPicker(){
 }
 
 function activeWorkoutExists(){if(!state.active)return false;modal(`<h2>Уже идёт тренировка</h2><div class="subtitle">«${esc(state.active.name)}» остаётся активной. Новую тренировку можно начать после её завершения или удаления.</div><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="resume">Продолжить</button></div>`,m=>{m.querySelector('[data-modal-action="cancel"]').onclick=closeModal;m.querySelector('[data-modal-action="resume"]').onclick=()=>{closeModal();state.screen='workout';render()}});return true}
-async function startBlankWorkout(programContext=null){if(activeWorkoutExists())return;const startedAt=nowIso();state.active={id:uid(),name:defaultWorkoutName(),startedAt,completedAt:null,color:COLORS[0],templateId:null,...programWorkoutContext(programContext),mode:'normal',plannedRounds:null,currentRound:1,roundRestSeconds:120,exercises:[],createdAt:startedAt,updatedAt:startedAt};state.activeStartedAt=Date.now();await saveActive();state.screen='workout';render()}
-async function startFromTemplate(t,programContext=null){if(!t)return;if(activeWorkoutExists())return;const startedAt=nowIso();state.active={id:uid(),name:t.name,startedAt,completedAt:null,color:t.color,templateId:t.id,...programWorkoutContext(programContext),mode:t.mode||'normal',plannedRounds:t.rounds||null,currentRound:1,roundRestSeconds:t.roundRestSeconds||120,exercises:(t.exercises||[]).map(e=>({...e,id:uid(),sets:(e.sets||[]).map(s=>({...s,id:uid(),done:false}))})),createdAt:startedAt,updatedAt:startedAt};state.activeStartedAt=Date.now();await saveActive();state.screen='workout';render()}
+async function startBlankWorkout(programContext=null){if(activeWorkoutExists())return;const startedAt=nowIso();state.active={id:uid(),name:defaultWorkoutName(),startedAt,completedAt:null,color:COLORS[0],templateId:null,...programWorkoutContext(programContext),mode:'normal',plannedRounds:null,currentRound:1,roundRestSeconds:120,exercises:[],createdAt:startedAt,updatedAt:startedAt};state.activeStartedAt=Date.now();await saveActive();state.screen='workout';render();window.scrollTo(0,0)}
+async function startFromTemplate(t,programContext=null){if(!t)return;if(activeWorkoutExists())return;const startedAt=nowIso();state.active={id:uid(),name:t.name,startedAt,completedAt:null,color:t.color,templateId:t.id,...programWorkoutContext(programContext),mode:t.mode||'normal',plannedRounds:t.rounds||null,currentRound:1,roundRestSeconds:t.roundRestSeconds||120,exercises:(t.exercises||[]).map(e=>({...e,id:uid(),sets:(e.sets||[]).map(s=>({...s,id:uid(),done:false}))})),createdAt:startedAt,updatedAt:startedAt};state.activeStartedAt=Date.now();await saveActive();state.screen='workout';render();window.scrollTo(0,0)}
 function copyExercisesForRepeat(exercises){return (exercises||[]).map(e=>({...e,id:uid(),sets:(e.sets||[]).map(s=>({...s,id:uid(),done:false}))}))}
 async function startFromPreviousWorkout(w){if(activeWorkoutExists())return;const startedAt=nowIso();state.active={id:uid(),name:w.name,startedAt,completedAt:null,color:w.color||COLORS[0],templateId:w.templateId||null,repeatOfWorkoutId:w.id,mode:w.mode||'normal',plannedRounds:w.plannedRounds||null,currentRound:1,roundRestSeconds:w.roundRestSeconds||120,exercises:copyExercisesForRepeat(w.exercises),createdAt:startedAt,updatedAt:startedAt};state.activeStartedAt=Date.now();await saveActive();state.screen='workout';render();requestAnimationFrame(()=>window.scrollTo(0,0))}
 async function saveActive(){if(!state.active)return;state.active.updatedAt=nowIso();await DB.put('settings',{id:'activeWorkout',value:state.active,updatedAt:state.active.updatedAt})}
@@ -390,7 +437,47 @@ function bindExerciseReorder(container,exercises,onCommit){
     source.addEventListener('pointermove',move);source.addEventListener('pointerup',end);source.addEventListener('pointercancel',pointerCancel);source.addEventListener('lostpointercapture',pointerLost);document.addEventListener('touchmove',moveTouch,{passive:false});document.addEventListener('touchend',finishTouch,{passive:true});document.addEventListener('touchcancel',cancel,{passive:true});document.addEventListener('visibilitychange',cancelWhenHidden);window.addEventListener('blur',cancel);
   }));
 }
+function previousExercise(workouts,workout,exercise,templates){
+  const key=stageTemplateName(exercise.name);
+  const started=Date.parse(workout.startedAt),name=stageTemplateName(workout.name);
+  const candidates=templates.filter(t=>!t.deletedAt&&stageTemplateName(t.name)===name);
+  const allowLegacy=name&&candidates.length===1&&candidates[0].id===workout.templateId;
+  let latest=null;
+  for(const w of workouts){
+    const time=Date.parse(w.completedAt);
+    if(w.deletedAt||!Number.isFinite(time)||time>=started||time<=(latest?.time??-Infinity))continue;
+    if(workout.templateId&&w.templateId!==workout.templateId&&!(allowLegacy&&!w.templateId&&stageTemplateName(w.name)===stageTemplateName(workout.name)))continue;
+    const items=w.exercises||[];
+    let matches=exercise.exerciseId?items.filter(e=>e.exerciseId===exercise.exerciseId):[];
+    if(!matches.length&&key)matches=items.filter(e=>stageTemplateName(e.name)===key);
+    if(matches.length!==1||Number(matches[0].multiplier||1)!==Number(exercise.multiplier||1))continue;
+    const sets=(matches[0].sets||[]).map(s=>s.done!==false&&Number(s.reps)>0&&s.weight!=null&&s.weight!==''&&Number.isFinite(Number(s.weight))&&Number(s.weight)>=0?s:null);
+    if(sets.some(Boolean))latest={time,sets};
+  }
+  return latest;
+}
+function weightTransfer(sets,previous){
+  const source=new Map(sets.map((set,i)=>[set,previous.sets[i]]));
+  const undo=new Map();
+  function eligible(set){
+    const old=source.get(set);
+    return !set.done&&old&&(set.weight==null||set.weight===''||Number(set.weight)!==Number(old.weight));
+  }
+  function apply(){
+    for(const set of sets){
+      if(!eligible(set))continue;
+      undo.set(set,set.weight);
+      set.weight=Number(source.get(set).weight);
+    }
+  }
+  function revert(){
+    for(const [set,value] of undo)if(!set.done)set.weight=value;
+    undo.clear();
+  }
+  return {source,undo,eligible,apply,revert};
+}
 function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onClose,onDelete}={}){
+  const transfers=new Map();
   if(!exercises?.length)return;
   const isReadOnly=mode==='history',editable=!isReadOnly,trackDone=mode==='workout',layout=trackDone?'workout':editable?'template':'history';
   let currentIndex=Math.max(0,exercises.findIndex(item=>item.id===exerciseId));
@@ -400,15 +487,40 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
   const addSet=async exercise=>{const previous=exercise.sets?.[exercise.sets.length-1]||{};exercise.sets=exercise.sets||[];exercise.sets.push({id:uid(),weight:previous.weight??'',reps:previous.reps??'',done:false});await changed();draw()};
   const navigate=delta=>{const next=currentIndex+delta;if(next<0||next>=exercises.length)return;currentIndex=next;draw()};
   const draw=()=>{
-    const exercise=exercises[currentIndex];exercise.sets=(exercise.sets||[]).map(set=>set.id?set:{...set,id:uid()});const sets=exercise.sets;
-    overlay.innerHTML=`<div class="modal exercise-set-modal"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span><span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}"><span class="exercise-set-number">${i+1}</span><input type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
+    const exercise=exercises[currentIndex];
+    const sets=exercise.sets??=[];
+    for(const set of sets)if(!set.id)set.id=uid();
+    if(trackDone&&!state.active?.editingWorkoutId&&!transfers.has(exercise)){
+      const previous=previousExercise(state.workouts,state.active,exercise,state.templates);
+      transfers.set(exercise,previous?{...weightTransfer(sets,previous),time:previous.time}:null);
+    }
+    const transfer=transfers.get(exercise);
+    const previousCell=set=>{
+      if(!transfer)return '';
+      const old=transfer.source.get(set);
+      return `<span class="previous-set">${old?`${esc(old.weight)} × ${esc(old.reps)}`:'—'}</span>`;
+    };
+    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}"><span class="exercise-set-number">${i+1}</span>${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${transfer?`<div class="previous-date">Прошлая тренировка · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
     const modalEl=overlay.querySelector('.exercise-set-modal');
+    const updateWeightActions=()=>{
+      if(!transfer)return;
+      const area=modalEl.querySelector('.weight-actions');
+      const undo=transfer.undo.size>0;
+      area.innerHTML=undo?`<div class="weight-feedback">Веса перенесены · ${transfer.undo.size}<button>↶ Отменить</button></div>`:
+        sets.some(transfer.eligible)?'<button class="btn full template-soft">Перенести прошлые веса</button>':'<div class="subtitle">Нет весов для переноса</div>';
+      const button=area.querySelector('button');
+      if(button)button.onclick=async()=>{
+        if(undo)transfer.revert();else transfer.apply();
+        draw();await changed();
+      };
+    };
+    updateWeightActions();
     modalEl.querySelector('[data-set-editor-close]').onclick=close;modalEl.querySelector('[data-set-editor-done]').onclick=close;
     modalEl.querySelector('[data-editor-previous]').onclick=()=>navigate(-1);modalEl.querySelector('[data-editor-next]').onclick=()=>navigate(1);
     modalEl.querySelector('[data-editor-add]').onclick=()=>editable&&addSet(exercise);
-    modalEl.querySelectorAll('[data-editor-field]').forEach(input=>input.oninput=async event=>{const set=sets.find(s=>s.id===event.target.dataset.editorSid);if(!set)return;set[event.target.dataset.editorField]=event.target.value===''?'':Number(event.target.value);await changed()});
-    modalEl.querySelectorAll('[data-editor-toggle]').forEach(button=>button.onclick=async()=>{const set=sets.find(s=>s.id===button.dataset.editorToggle);if(!set)return;set.done=!set.done;await changed();draw()});
-    modalEl.querySelectorAll('[data-editor-remove]').forEach(button=>button.onclick=async()=>{if(sets.length<=1)return;exercise.sets=sets.filter(s=>s.id!==button.dataset.editorRemove);await changed();draw()});
+    modalEl.querySelectorAll('[data-editor-field]').forEach(input=>input.oninput=async event=>{const set=sets.find(s=>s.id===event.target.dataset.editorSid);if(!set)return;set[event.target.dataset.editorField]=event.target.value===''?'':Number(event.target.value);if(transfer&&event.target.dataset.editorField==='weight'){transfer.undo.delete(set);input.classList.remove('weight-copied');updateWeightActions()}await changed()});
+    modalEl.querySelectorAll('[data-editor-toggle]').forEach(button=>button.onclick=async()=>{const set=sets.find(s=>s.id===button.dataset.editorToggle);if(!set)return;set.done=!set.done;transfer?.undo.delete(set);await changed();draw()});
+    modalEl.querySelectorAll('[data-editor-remove]').forEach(button=>button.onclick=async()=>{if(sets.length<=1)return;const index=sets.findIndex(s=>s.id===button.dataset.editorRemove);if(index<0)return;transfer?.undo.delete(sets[index]);sets.splice(index,1);await changed();draw()});
     modalEl.querySelector('[data-editor-delete-exercise]')?.addEventListener('click',async()=>{if(confirm('Удалить упражнение?')){await onDelete(exercise);close()}})
   };
   overlay.addEventListener('click',event=>{if(event.target===overlay)close()});document.body.appendChild(overlay);draw()
@@ -445,7 +557,7 @@ async function startRestTimer(){if(!state.active)return;state.active.restEndsAt=
 function resumeRestTimer(){clearInterval(state.restTimer);const el=app.querySelector('#restTimer'),tick=async()=>{const left=restSecondsLeft(state.active);if(el){el.classList.remove('hidden');el.textContent=timeMMSS(left)}if(left>0)return;clearInterval(state.restTimer);if(state.active?.restEndsAt){delete state.active.restEndsAt;await saveActive()}if(el)el.textContent='Готово'};tick();state.restTimer=setInterval(tick,1000)}
 async function finishWorkout(){if(!state.active.exercises.length&&!confirm('Завершить тренировку без упражнений?'))return;const progress=workoutSetProgress(state.active);if(progress.incomplete){openFinishWorkoutConfirmation(progress);return}await saveFinishedWorkout()}
 function openFinishWorkoutConfirmation(progress){const overlay=modal(`<div class="finish-workout-confirm"><h2>Есть невыполненные подходы</h2><div class="finish-workout-progress">Выполнено <strong>${progress.completed} из ${progress.total}</strong> подходов</div><div class="finish-workout-actions"><button class="btn primary full" data-modal-action="finish-as-is">Завершить как есть</button><button class="btn full" data-modal-action="finish-all">Отметить всё выполненным и завершить</button><button class="btn full" data-modal-action="continue-workout">Продолжить тренировку</button></div></div>`,m=>{m.querySelector('[data-modal-action="continue-workout"]').onclick=()=>overlay.remove();m.querySelector('[data-modal-action="finish-as-is"]').onclick=async()=>{overlay.remove();await saveFinishedWorkout()};m.querySelector('[data-modal-action="finish-all"]').onclick=async()=>{markAllWorkoutSetsDone(state.active);await saveActive();overlay.remove();await saveFinishedWorkout()}},'finish-workout-backdrop')}
-async function saveFinishedWorkout(){const original=editingWorkoutOriginal(state.active);if(state.active.editingWorkoutId){const preservedDuration=durationSeconds(original)??activeWorkoutElapsed(state.active);state.active.durationSeconds=Math.max(0,preservedDuration);state.active.completedAt=original?.completedAt||new Date(new Date(state.active.startedAt).getTime()+state.active.durationSeconds*1000).toISOString();delete state.active.editingWorkoutId}else{state.active.completedAt=nowIso();state.active.durationSeconds=Math.floor((new Date(state.active.completedAt)-new Date(state.active.startedAt))/1000)}delete state.active.restEndsAt;state.active.updatedAt=nowIso();await DB.put('workouts',state.active);state.workouts=await DB.getAll('workouts');if(state.active.programId&&state.active.programStageId){const program=state.programs.find(item=>item.id===state.active.programId),stage=program&&programStages(program).find(item=>item.id===state.active.programStageId);if(program&&stage){const progress=stageProgress(state.workouts,program,stage);programCompletionNotice={title:'Тренировка засчитана в программу',text:`${stage.name}: ${progress.completed} из ${progress.target}${progress.ready?' · ступень выполнена':''}`}}}await clearActive();state.screen='diary';render()}
+async function saveFinishedWorkout(){const original=editingWorkoutOriginal(state.active);if(state.active.editingWorkoutId){const preservedDuration=durationSeconds(original)??activeWorkoutElapsed(state.active);state.active.durationSeconds=Math.max(0,preservedDuration);state.active.completedAt=original?.completedAt||new Date(new Date(state.active.startedAt).getTime()+state.active.durationSeconds*1000).toISOString();delete state.active.editingWorkoutId}else{state.active.completedAt=nowIso();state.active.durationSeconds=Math.floor((new Date(state.active.completedAt)-new Date(state.active.startedAt))/1000)}delete state.active.restEndsAt;state.active.updatedAt=nowIso();await DB.put('workouts',state.active);state.workouts=await DB.getAll('workouts');if(state.active.programId&&state.active.programStageId){const program=state.programs.find(item=>item.id===state.active.programId),stage=program&&programStages(program).find(item=>item.id===state.active.programStageId);if(program&&stage){const progress=stageProgress(state.workouts,program,stage);programCompletionNotice={title:'Тренировка засчитана в программу',text:`${stage.name}: ${progress.completed} из ${progress.target}${stageIsReady(state.workouts,program,stage)?' · ступень выполнена':''}`}}}await clearActive();state.screen='diary';render()}
 
 function openCompletedWorkout(id){
   const w=state.workouts.find(x=>x.id===id);if(!w)return;
@@ -475,7 +587,7 @@ function openCompletedWorkout(id){
   },'workout-detail-backdrop');
 }
 
-function renderTemplates(){const ts=state.templates.filter(t=>!t.deletedAt);const cards=ts.length?ts.map(t=>`<article class="card compact-template-card"><span class="template-color compact-template-color" style="background:${t.color||COLORS[0]}"></span><div class="grow compact-template-copy"><div class="workout-title compact-template-title">${esc(t.name)}</div><div class="compact-template-meta">${t.mode==='circuit'?`Круговая · ${t.rounds||1} круг. · отдых ${timeMMSS(t.roundRestSeconds||120)}`:`Обычная · ${t.exercises?.length||0} упр.`}</div></div><button class="btn compact-template-start" data-start-template="${t.id}" aria-label="Начать тренировку из шаблона ${esc(t.name)}">Старт</button><button class="icon-btn compact-template-edit" data-edit-template="${t.id}" aria-label="Редактировать шаблон ${esc(t.name)}">⋯</button></article>`).join(''):`<div class="empty">Шаблонов пока нет.</div>`;app.innerHTML=shell(`<div class="stack compact-template-stack">${sectionInfo('templates')}${cards}<button class="btn full" data-action="new-template">+ Новый шаблон</button></div>`,'Шаблоны','Цвет сохраняется в истории');app.querySelector('[data-action="new-template"]').onclick=()=>templateEditor();app.querySelectorAll('[data-start-template]').forEach(b=>b.onclick=()=>startFromTemplate(state.templates.find(t=>t.id===b.dataset.startTemplate)));app.querySelectorAll('[data-edit-template]').forEach(b=>b.onclick=()=>templateEditor(state.templates.find(t=>t.id===b.dataset.editTemplate)))}
+function renderTemplates(){const ts=state.templates.filter(t=>!t.deletedAt);const cards=ts.length?ts.map(t=>`<article class="card compact-template-card"><span class="template-color compact-template-color" style="background:${t.color||COLORS[0]}"></span><div class="grow compact-template-copy"><div class="workout-title compact-template-title">${esc(t.name)}</div><div class="compact-template-meta">${t.mode==='circuit'?`Круговая · ${t.rounds||1} круг. · отдых ${timeMMSS(t.roundRestSeconds||120)}`:`Обычная · ${t.exercises?.length||0} упр.`}</div></div><button class="btn compact-template-start" data-start-template="${t.id}" aria-label="Начать тренировку из шаблона ${esc(t.name)}">Старт</button><button class="icon-btn compact-template-edit" data-edit-template="${t.id}" aria-label="Редактировать шаблон ${esc(t.name)}">⋯</button></article>`).join(''):`<div class="empty">Шаблонов пока нет.</div>`;app.innerHTML=shell(`<div class="stack compact-template-stack">${sectionInfo('templates')}${cards}<button class="btn full" data-action="new-template">+ Новый шаблон</button></div>`,'Библиотека','');app.querySelector('[data-action="new-template"]').onclick=()=>templateEditor();app.querySelectorAll('[data-start-template]').forEach(b=>b.onclick=()=>startFromTemplate(state.templates.find(t=>t.id===b.dataset.startTemplate)));app.querySelectorAll('[data-edit-template]').forEach(b=>b.onclick=()=>templateEditor(state.templates.find(t=>t.id===b.dataset.editTemplate)))}
 
 function templateEditor(existing=null){const t=existing?structuredClone(existing):{id:uid(),name:'Новый шаблон',color:COLORS[0],mode:'normal',rounds:4,roundRestSeconds:120,exercises:[],createdAt:nowIso()};normalizeTemplateExercises(t);modal(`<div class="editor-modal-header" data-editor-close-handle><span class="workout-drag-handle" aria-hidden="true"></span><h2>${existing?'Шаблон':'Новый шаблон'}</h2></div><div class="stack"><div class="field"><label>Название</label><input id="tName" value="${esc(t.name)}"></div><div class="field"><label>Цвет</label><div class="color-row">${COLORS.map(c=>`<button class="color-dot ${c===t.color?'selected':''}" style="background:${c}" data-color="${c}" aria-label="Цвет"></button>`).join('')}</div></div><div class="field"><label>Тип</label><select id="tMode"><option value="normal" ${t.mode==='normal'?'selected':''}>Обычная</option><option value="circuit" ${t.mode==='circuit'?'selected':''}>Круговая</option></select></div><div id="circuitFields" class="stack ${t.mode==='circuit'?'':'hidden'}"><div class="field"><label>Количество кругов</label><input id="tRounds" type="number" min="1" value="${t.rounds||4}"></div><div class="field"><label>Отдых после круга, сек</label><input id="tRest" type="number" min="0" value="${t.roundRestSeconds||120}"></div></div><div><div class="group-title">Упражнения</div><div id="tExercises" class="stack">${t.exercises.map((e,i)=>compactExerciseRow(e,i,'template')).join('')}</div><button class="btn full" data-modal-action="add-template-ex">+ Добавить упражнение</button></div><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Сохранить</button></div>${existing?'<button class="btn danger full" data-modal-action="delete">Удалить шаблон</button>':''}</div>`,m=>{
   bindSwipeDownClose(m.querySelector('[data-editor-close-handle]'),closeModal);
@@ -489,22 +601,65 @@ function renderTemplateExerciseRows(m,t){const box=m.querySelector('#tExercises'
 function bindTemplateRows(m,t){bindExerciseReorder(m.querySelector('#tExercises'),t.exercises,()=>renderTemplateExerciseRows(m,t));m.querySelectorAll('[data-open-template-exercise]').forEach(button=>button.onclick=()=>{const ex=t.exercises.find(x=>x.id===button.dataset.openTemplateExercise);if(ex)openExerciseSetEditor(t.exercises,ex.id,{mode:'template',onClose:()=>renderTemplateExerciseRows(m,t)})});m.querySelectorAll('[data-remove-te]').forEach(button=>button.onclick=()=>{t.exercises=t.exercises.filter(e=>e.id!==button.dataset.removeTe);normalizeExerciseOrder(t);renderTemplateExerciseRows(m,t)})}
 
 function programStageTemplates(stage){return (stage.templateIds||[]).map(id=>state.templates.find(template=>template.id===id&&!template.deletedAt)).filter(Boolean)}
-function programRemainingText(count,time){const parts=[];if(count.remaining)parts.push(pluralWorkouts(count.remaining));if(!time.ready&&time.targetWeeks)parts.push(`ещё ${time.remainingDays} дн.`);return parts.length?`Осталось ${parts.join(' и ')}`:'Условия перехода выполнены'}
-function renderProgramCardWithDuration(program){
-  const stages=programStages(program);
-  const stage=activeProgramStage(program);
-  if(!stage)return `<article class="card program-card"><div class="row between"><div><div class="workout-title">${esc(program.name)}</div><div class="subtitle">Добавь первую ступень</div></div><button class="icon-btn" data-edit-program="${program.id}" aria-label="Редактировать программу">⋯</button></div></article>`;
-  if(program.completedAt)return `<article class="card program-card program-complete"><div class="row between"><div><div class="workout-title">${esc(program.name)}</div><div class="subtitle">Программа пройдена · ${stages.length} ступени</div></div><button class="icon-btn" data-edit-program="${program.id}" aria-label="Редактировать программу">⋯</button></div></article>`;
 
-  const count=stageProgress(state.workouts,program,stage);
-  const time=stageTimeProgress(stage);
-  const ready=count.ready&&time.ready;
-  const next=nextProgramStage(program,stage);
+function ongoingPrograms(){
+  return state.programs.filter(p=>!p.deletedAt&&!p.completedAt&&activeProgramStage(p));
+}
+function pinnedProgram(programs){
+  return programs.find(p=>p.id===state.pinnedProgramId)||programs[0]||null;
+}
+function stageLaunch(program){
+  const stage=activeProgramStage(program);
+  const template=recommendedStageTemplate(state.workouts,program,stage,programStageTemplates(stage));
+  return {stage,template};
+}
+function launchAttrs(program,stage,template){
+  const action=template?`data-start-program-template="${esc(template.id)}"`:'data-start-program-blank';
+  return `${action} data-program-id="${esc(program.id)}" data-stage-id="${esc(stage.id)}"`;
+}
+function bindProgramLaunches(root){
+  root.querySelectorAll('[data-start-program-template],[data-start-program-blank]').forEach(button=>button.onclick=()=>{
+    const program=ongoingPrograms().find(item=>item.id===button.dataset.programId);
+    const stage=program&&activeProgramStage(program);
+    if(!stage||stage.id!==button.dataset.stageId)return;
+    const template=programStageTemplates(stage).find(t=>t.id===button.dataset.startProgramTemplate);
+    if(!template&&button.hasAttribute('data-start-program-template'))return;
+    if(root!==app)closeModal();
+    if(template)startFromTemplate(template,{programId:program.id,stageId:stage.id,stageName:stage.name});
+    else startBlankWorkout({programId:program.id,stageId:stage.id,stageName:stage.name});
+  });
+}
+function stageMeter(count){
+  const percent=Math.min(100,100*count.completed/count.target);
+  return `<div class="program-progress" aria-label="${count.completed} из ${count.target} тренировок"><div style="width:${percent}%"></div></div>`;
+}
+function renderProgramCardWithDuration(program,pinned=false){
+  const stages=programStages(program),stage=activeProgramStage(program),id=esc(program.id);
+  if(!stage)return `<button class="btn full" data-edit-program="${id}">${esc(program.name)} · Добавить ступень</button>`;
+  const count=stageProgress(state.workouts,program,stage),time=stageTimeProgress(stage);
+  const ready=count.ready&&time.ready,next=nextProgramStage(program,stage);
   const templates=programStageTemplates(stage);
-  const nextTemplate=recommendedStageTemplate(state.workouts,program,stage,templates);
-  const percent=Math.min(100,Math.round(count.completed/count.target*100)),timeBlock=time.targetWeeks?`<div class="row between program-time-copy"><span>Минимальный срок</span><strong>${time.completedWeeks} из ${time.targetWeeks} нед.</strong></div><div class="program-time-detail">${time.ready?'Срок выполнен':`Старт: ${esc(fmtDate(`${time.startDate}T00:00:00`))}`}</div>`:'';
-  const action=ready?`<button class="btn primary full" data-advance-program="${program.id}">${next?`Перейти к «${esc(next.name)}»`:'Завершить программу'}</button>`:`<div class="program-remaining">${esc(programRemainingText(count,time))}</div>`;
-  return `<article class="card program-card"><div class="row between"><div><div class="workout-title">${esc(program.name)}</div><div class="subtitle">Ступень ${stages.findIndex(item=>item.id===stage.id)+1} из ${stages.length} · ${esc(stage.name)}</div></div><button class="icon-btn" data-edit-program="${program.id}" aria-label="Редактировать программу">⋯</button></div><div class="program-progress" aria-label="${count.completed} из ${count.target} тренировок"><div style="width:${percent}%"></div></div><div class="row between program-progress-copy"><strong>${count.completed} из ${count.target}</strong><span>${count.ready?'Тренировки выполнены':'тренировок'}</span></div>${timeBlock}${action}<div class="program-template-list">${templates.length?templates.map(template=>`<button class="program-template" data-start-program-template="${template.id}" data-program-id="${program.id}" data-stage-id="${stage.id}"><span class="template-color" style="height:32px;background:${template.color||COLORS[0]}"></span><span class="grow"><strong>${esc(template.name)}</strong>${nextTemplate?.id===template.id?'<small>Рекомендуется следующей</small>':''}</span><span class="program-template-start">Старт</span></button>`).join(''):`<div class="notice">В этой ступени пока нет шаблонов.</div>`}</div><button class="btn full" data-start-program-blank data-program-id="${program.id}" data-stage-id="${stage.id}">+ Своя тренировка</button><button class="btn full program-history-count" data-count-history="${program.id}">+ Учесть тренировку из истории</button>${next?`<div class="program-next-stage">Далее: ${esc(next.name)} · ${nfmt(next.targetWorkouts)} тренировок${next.minWeeks?` · минимум ${nfmt(next.minWeeks)} нед.`:''}</div>`:''}</article>`;
+  const suggested=recommendedStageTemplate(state.workouts,program,stage,templates);
+  const rows=(suggested?[suggested,...templates.filter(t=>t.id!==suggested.id)]:[]).map(t=>{
+    const first=t===suggested;
+    return `<div class="plan-row ${first?'suggested':''}">
+      <button class="plan-preview" data-preview-template="${esc(t.id)}" data-plan="${id}"><span class="template-color" style="background:${t.color||COLORS[0]}"></span><span class="grow"><strong>${esc(t.name)}</strong>${first?'<small>Рекомендуется следующей</small>':''}</span></button>
+      <button class="plan-play" ${launchAttrs(program,stage,t)} aria-label="Начать · ${esc(t.name)}">▶</button></div>`;
+  }).join('');
+  const transition=ready?`<button class="btn full primary" data-advance-program="${id}">${next?'Перейти к ступени «'+esc(next.name)+'»':'Завершить программу'}</button>`:
+    next?`<button class="early-step" data-advance-program="${id}"><span class="grow">Далее · ${esc(next.name)}</span><strong>Перейти досрочно ›</strong></button>`:'';
+  const timing=time.targetWeeks?(time.ready?`✓ Срок ${time.targetWeeks} нед. пройден`:`Срок · ${time.completedWeeks} из ${time.targetWeeks} нед.`):'';
+  return `<article class="card program-card">
+    <div class="row between"><div class="grow">${pinned?'<div class="plan-pin">◆ В дневнике</div>':''}<div class="plan-title">${esc(program.name)}</div></div><button class="icon-btn" data-edit-program="${id}" aria-label="Редактировать программу">⋯</button></div>
+    <div class="row between plan-stage"><strong class="grow">Ступень ${stages.findIndex(x=>x.id===stage.id)+1} · ${esc(stage.name)}</strong><button class="plan-link" data-roadmap="${id}">Все ступени (${stages.length}) ›</button></div>
+    <div class="row between"><span>Тренировки</span><strong>${count.completed} из ${count.target}</strong></div>
+    ${stageMeter(count)}
+    <div class="row between program-progress-copy"><span>${count.ready?'Цель достигнута':'Ещё '+pluralWorkouts(count.remaining)}</span><span class="${time.ready?'time-done':''}">${timing}</span></div>
+    ${transition}
+    <div class="plan-choices">${rows||'<div class="subtitle">В ступени пока нет шаблонов.</div>'}</div>
+    <div class="row between plan-footer"><button ${launchAttrs(program,stage,null)}>+ Своя тренировка</button><button data-count-history="${id}">↶ Учесть из истории</button></div>
+    ${pinned?'':`<button class="btn full template-soft" data-pin="${id}">Закрепить в дневнике</button>`}
+  </article>`;
 }
 function stageHistoryCandidates(stage){
   const templates=programStageTemplates(stage);
@@ -515,8 +670,106 @@ function stageHistoryCandidates(stage){
     .sort((a,b)=>new Date(b.startedAt)-new Date(a.startedAt));
 }
 function openProgramHistoryPicker(programId){const program=state.programs.find(item=>item.id===programId),stage=program&&activeProgramStage(program);if(!program||!stage)return;const workouts=stageHistoryCandidates(stage),rows=workouts.length?workouts.map(workout=>`<button class="list-item workout-choice" data-count-history-workout="${workout.id}"><span><span class="workout-title">${esc(workout.name)}</span><span class="subtitle">${esc(fmtDate(workout.startedAt))} · ${esc(workoutMeta(workout))}</span></span><span>+</span></button>`).join(''):'<div class="empty">Нет завершённых тренировок из шаблонов этой ступени, которые ещё не учтены в программе.</div>';modal(`<h2>Учесть тренировку</h2><div class="subtitle">Выбери завершённую тренировку из истории. Её данные не изменятся — добавится только связь со ступенью «${esc(stage.name)}».</div><div class="card" style="margin-top:12px">${rows}</div>`,modalEl=>modalEl.querySelectorAll('[data-count-history-workout]').forEach(button=>button.onclick=async()=>{const workout=state.workouts.find(item=>item.id===button.dataset.countHistoryWorkout);if(!workout)return;if(!confirm(`Учесть тренировку «${workout.name}» в ступени «${stage.name}»?`))return;workout.programId=program.id;workout.programStageId=stage.id;workout.programStageName=stage.name;workout.countsTowardProgram=true;await DB.put('workouts',workout);state.workouts=await DB.getAll('workouts');closeModal();render()}))}
-function renderPrograms(){const programs=state.programs.filter(program=>!program.deletedAt),cards=programs.length?programs.map(renderProgramCardWithDuration).join(''):`<div class="empty">Программ пока нет.<br>Создай программу из ступеней и шаблонов.</div>`;app.innerHTML=shell(`<div class="stack">${sectionInfo('programs')}${cards}<button class="btn full" data-action="new-program">+ Новая программа</button></div>`,'Программы','Ступени, шаблоны и контроль перехода');app.querySelector('[data-action="new-program"]').onclick=()=>programEditor();app.querySelectorAll('[data-edit-program]').forEach(button=>button.onclick=()=>programEditor(state.programs.find(program=>program.id===button.dataset.editProgram)));app.querySelectorAll('[data-start-program-template]').forEach(button=>button.onclick=()=>{const template=state.templates.find(item=>item.id===button.dataset.startProgramTemplate),program=state.programs.find(item=>item.id===button.dataset.programId),stage=program&&programStages(program).find(item=>item.id===button.dataset.stageId);if(template&&program&&stage)startFromTemplate(template,{programId:program.id,stageId:stage.id,stageName:stage.name})});app.querySelectorAll('[data-start-program-blank]').forEach(button=>button.onclick=()=>{const program=state.programs.find(item=>item.id===button.dataset.programId),stage=program&&programStages(program).find(item=>item.id===button.dataset.stageId);if(program&&stage)startBlankWorkout({programId:program.id,stageId:stage.id,stageName:stage.name})});app.querySelectorAll('[data-advance-program]').forEach(button=>button.onclick=()=>advanceProgram(button.dataset.advanceProgram))}
-async function advanceProgram(programId){const program=state.programs.find(item=>item.id===programId);if(!program)return;const stage=activeProgramStage(program),progress=stage&&stageProgress(state.workouts,program,stage);if(!stage||!progress||!stageIsReady(state.workouts,program,stage))return;const next=nextProgramStage(program,stage),message=next?`Перейти к ступени «${next.name}»? Тренировки из предыдущей ступени останутся в истории.`:'Завершить программу? Её история и шаблоны сохранятся.';if(!confirm(message))return;if(next){const storedNext=program.stages?.find(item=>item.id===next.id);if(storedNext)storedNext.startedAt=dateInputValue();program.activeStageId=next.id;program.stageTransitions=[...(program.stageTransitions||[]),{fromStageId:stage.id,toStageId:next.id,at:nowIso(),completedWorkouts:progress.completed}]}else program.completedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');render()}
+let selectedProgramId=null,showStages=false;
+function programSummary(p){
+  const stage=activeProgramStage(p),progress=stage&&stageProgress(state.workouts,p,stage);
+  const detail=p.completedAt?'Программа завершена':stage?`${stage.name} · ${progress.completed} из ${progress.target}`:'Добавь первую ступень';
+  return `<button class="card plan-summary" ${stage?'data-open-program':'data-edit-program'}="${esc(p.id)}"><span class="grow"><strong>${esc(p.name)}</strong><small>${esc(detail)}</small></span>›</button>`;
+}
+function stagesView(program){
+  const current=activeProgramStage(program),stages=programStages(program);
+  const rows=stages.map((stage,i)=>{
+    const transition=(program.stageTransitions||[]).find(t=>t.fromStageId===stage.id);
+    const past=!!transition||program.completedAt||i<stages.findIndex(x=>x.id===current?.id);
+    const active=!past&&stage.id===current?.id;
+    const count=stageProgress(state.workouts,program,stage);
+    const status=transition?.early?'Досрочный переход':past?'Пройдена':active?'Сейчас':'Впереди';
+    const timing=stage.minWeeks?` · минимум ${stage.minWeeks} нед.`:'';
+    const templates=programStageTemplates(stage).map(t=>esc(t.name)).join(' · ');
+    return `<div class="stage-overview ${active?'current-stage':''}">
+      <div class="row between"><strong class="grow">${i+1}. ${esc(stage.name)}</strong><small>${status}</small></div>
+      <div class="subtitle">${active||past?`Тренировки · ${count.completed} из ${count.target}`:pluralWorkouts(count.target)}${timing}</div>
+      ${transition?.early&&transition.completedWorkouts!==count.completed?`<div class="subtitle">На момент перехода · ${transition.completedWorkouts} из ${transition.targetWorkouts}</div>`:''}
+      ${active||past?stageMeter(count):''}<div class="stage-names">${templates||'Своя тренировка'}</div></div>`;
+  }).join('');
+  return `<button class="plan-link" data-stage-back>‹ К программе</button><div class="card">${rows}</div><button class="btn full" data-edit-program="${esc(program.id)}">Изменить план</button>`;
+}
+function renderPrograms(){
+  const plans=state.programs.filter(p=>!p.deletedAt),pinned=pinnedProgram(ongoingPrograms());
+  const selected=plans.find(p=>p.id===selectedProgramId);
+  const others=plans.filter(p=>!p.completedAt&&p!==pinned),archive=plans.filter(p=>p.completedAt);
+  let content,title='Программы',subtitle='';
+  if(selected&&showStages){
+    title='Все ступени';subtitle=selected.name;
+    content=stagesView(selected);
+  }else if(selected&&selected!==pinned&&!selected.completedAt){
+    content=`<button class="plan-link" data-nav="programs">‹ Все программы</button>${renderProgramCardWithDuration(selected)}`;
+  }else{
+    selectedProgramId=null;showStages=false;
+    content=`${pinned?renderProgramCardWithDuration(pinned,true):'<div class="empty">Нет текущей программы. Создай её из шаблонов в библиотеке.</div>'}
+      ${others.length?`<strong>Другие программы</strong>${others.map(programSummary).join('')}`:''}
+      ${archive.length?`<details class="plans-archive"><summary>Завершённые · ${archive.length}</summary>${archive.map(programSummary).join('')}</details>`:''}
+      <button class="btn full" data-action="new-program">+ Новая программа</button>${sectionInfo('programs')}`;
+  }
+  app.innerHTML=shell(`<div class="stack plans">${content}</div>`,title,subtitle);
+  app.querySelector('[data-action="new-program"]')?.addEventListener('click',()=>programEditor());
+  const find=id=>plans.find(p=>p.id===id);
+  app.querySelectorAll('[data-edit-program]').forEach(b=>b.onclick=()=>programEditor(find(b.dataset.editProgram)));
+  app.querySelectorAll('[data-open-program],[data-roadmap]').forEach(b=>b.onclick=()=>{
+    selectedProgramId=b.dataset.openProgram||b.dataset.roadmap;
+    showStages=!!b.dataset.roadmap||!!find(selectedProgramId)?.completedAt;
+    render();window.scrollTo(0,0);
+  });
+  app.querySelector('[data-stage-back]')?.addEventListener('click',()=>{
+    showStages=false;if(selected.completedAt)selectedProgramId=null;render();
+  });
+  app.querySelectorAll('[data-pin]').forEach(b=>b.onclick=async()=>{
+    const id=b.dataset.pin;
+    if(!confirm(`Закрепить «${find(id).name}» в дневнике? Прогресс обеих программ сохранится.`))return;
+    await DB.put('settings',{id:'pinnedProgramId',value:id});
+    state.pinnedProgramId=id;selectedProgramId=null;render();window.scrollTo(0,0);
+  });
+  app.querySelectorAll('[data-preview-template]').forEach(b=>b.onclick=()=>{
+    const program=find(b.dataset.plan),stage=activeProgramStage(program);
+    const t=programStageTemplates(stage).find(t=>t.id===b.dataset.previewTemplate);
+    if(!t)return;
+    const rows=(t.exercises||[]).map(e=>`<div class="list-item"><div><strong>${esc(e.name)}</strong><div class="subtitle">${(e.sets||[]).map(s=>`${esc(s.weight)} × ${esc(s.reps)}`).join(' · ')}</div></div></div>`).join('');
+    modal(`<h2>${esc(t.name)}</h2><div class="subtitle">${esc(program.name)} · ${esc(stage.name)}</div>${rows}<div class="modal-actions"><button class="btn" data-close>Закрыть</button><button class="btn primary" ${launchAttrs(program,stage,t)}>Начать</button></div>`,m=>{
+      m.querySelector('[data-close]').onclick=closeModal;bindProgramLaunches(m);
+    });
+  });
+  bindProgramLaunches(app);
+}
+function advanceProgram(programId){
+  const program=ongoingPrograms().find(item=>item.id===programId);
+  if(!program)return;
+  const stage=activeProgramStage(program),next=nextProgramStage(program,stage);
+  const count=stageProgress(state.workouts,program,stage),time=stageTimeProgress(stage);
+  const early=!count.ready||!time.ready;
+  if(early&&!next)return;
+  const action=next?`Перейти к ступени «${esc(next.name)}»`:'Завершить программу';
+  modal(`<div class="stack"><h2>${early?'Перейти досрочно?':next?'Перейти дальше?':'Завершить программу?'}</h2>
+    <strong>${esc(stage.name)} · ${count.completed} из ${count.target} тренировок</strong>${stageMeter(count)}
+    <div class="subtitle">Фактический результат сохранится.${time.ready?'':` Прошло ${time.completedWeeks} из ${time.targetWeeks} нед.`}</div>
+    ${next?`<div>Далее · ${esc(next.name)}<div class="subtitle">${pluralWorkouts(next.targetWorkouts)}${next.minWeeks?` · от ${next.minWeeks} нед.`:''} · старт сегодня</div></div>`:''}
+    <button class="btn full primary" data-transition>${action}</button><button class="btn full" data-cancel>Остаться на текущей ступени</button></div>`,m=>{
+    m.querySelector('[data-cancel]').onclick=closeModal;
+    m.querySelector('[data-transition]').onclick=async event=>{
+      event.currentTarget.disabled=true;
+      const updated=structuredClone(program);
+      if(next){
+        updated.stages.find(item=>item.id===next.id).startedAt=dateInputValue();
+        updated.activeStageId=next.id;
+        updated.stageTransitions=[...(updated.stageTransitions||[]),{fromStageId:stage.id,toStageId:next.id,at:nowIso(),completedWorkouts:count.completed,targetWorkouts:count.target,early}];
+      }else updated.completedAt=nowIso();
+      try{
+        await DB.put('programs',updated);
+        state.programs=await DB.getAll('programs');
+        m.closest('.modal-backdrop').remove();render();window.scrollTo(0,0);
+      }catch{m.querySelector('[data-transition]').disabled=false;alert('Не удалось сохранить переход. Попробуй ещё раз.')}
+    };
+  });
+}
 function prepareProgramForEditor(program){if(!Array.isArray(program.stages)||!program.stages.length)program.stages=programStages(program).map(stage=>({...stage,legacy:undefined}));if(!program.stages.length)program.stages=[{id:uid(),name:'Ступень 1',templateIds:[],targetWorkouts:8,minWeeks:0}];if(!program.activeStageId)program.activeStageId=program.stages[0].id;program.stages=program.stages.map((stage,index)=>({...stage,id:stage.id||uid(),name:String(stage.name||`Ступень ${index+1}`),templateIds:Array.isArray(stage.templateIds)?stage.templateIds:[],targetWorkouts:Math.max(1,Number(stage.targetWorkouts)||8),minWeeks:Math.max(0,Number(stage.minWeeks)||0),startedAt:stage.startedAt?dateInputValue(stage.startedAt):''}));const active=program.stages.find(stage=>stage.id===program.activeStageId);if(active&&!active.startedAt)active.startedAt=dateInputValue()}
 function programEditor(existing=null){const program=existing?structuredClone(existing):{id:uid(),name:'Новая программа',stages:[{id:uid(),name:'Ступень 1',templateIds:[],targetWorkouts:8}],createdAt:nowIso()};prepareProgramForEditor(program);const available=state.templates.filter(template=>!template.deletedAt);modal('',modalEl=>{const draw=()=>{modalEl.innerHTML=`<div class="editor-modal-header" data-editor-close-handle><span class="workout-drag-handle" aria-hidden="true"></span><h2>${existing?'Программа':'Новая программа'}</h2></div><div class="stack"><div class="field"><label>Название</label><input id="pName" value="${esc(program.name)}"></div><div class="subtitle">В каждой ступени выбери шаблоны и число завершённых тренировок для перехода.</div><div id="programStages" class="stack">${program.stages.map((stage,index)=>`<section class="card program-editor-stage"><div class="row between"><strong>Ступень ${index+1}</strong><span class="row"><button class="icon-btn stage-order" data-stage-up="${stage.id}" ${index===0?'disabled':''} aria-label="Выше">↑</button><button class="icon-btn stage-order" data-stage-down="${stage.id}" ${index===program.stages.length-1?'disabled':''} aria-label="Ниже">↓</button>${program.stages.length>1?`<button class="icon-btn stage-order" data-stage-delete="${stage.id}" aria-label="Удалить">×</button>`:''}</span></div><div class="field" style="margin-top:10px"><label>Название ступени</label><input data-stage-name="${stage.id}" value="${esc(stage.name)}"></div><div class="field" style="margin-top:9px"><label>Переход после тренировок</label><input data-stage-target="${stage.id}" type="number" min="1" inputmode="numeric" value="${stage.targetWorkouts}"></div><div class="group-title">Шаблоны ступени</div>${available.length?available.map(template=>`<label class="list-item"><span class="row grow"><span class="template-color" style="height:28px;background:${template.color||COLORS[0]}"></span>${esc(template.name)}</span><input style="width:auto" type="checkbox" data-stage-template="${stage.id}" value="${template.id}" ${stage.templateIds.includes(template.id)?'checked':''}></label>`).join(''):'<div class="notice">Сначала создай шаблоны во вкладке «Шаблоны».</div>'}</section>`).join('')}</div><button class="btn full" data-modal-action="add-stage">+ Добавить ступень</button><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Сохранить</button></div>${existing?'<button class="btn danger full" data-modal-action="delete">Удалить программу</button>':''}</div>`;bindSwipeDownClose(modalEl.querySelector('[data-editor-close-handle]'),closeModal);modalEl.querySelector('#pName').oninput=event=>{program.name=event.target.value};modalEl.querySelectorAll('[data-stage-name]').forEach(input=>input.oninput=event=>{const stage=program.stages.find(item=>item.id===event.target.dataset.stageName);if(stage)stage.name=event.target.value});modalEl.querySelectorAll('[data-stage-target]').forEach(input=>input.oninput=event=>{const stage=program.stages.find(item=>item.id===event.target.dataset.stageTarget);if(stage)stage.targetWorkouts=Math.max(1,Number(event.target.value)||1)});modalEl.querySelectorAll('[data-stage-template]').forEach(input=>input.onchange=event=>{const stage=program.stages.find(item=>item.id===event.target.dataset.stageTemplate);if(!stage)return;stage.templateIds=event.target.checked?[...new Set([...stage.templateIds,event.target.value])]:stage.templateIds.filter(id=>id!==event.target.value)});modalEl.querySelector('[data-modal-action="cancel"]').onclick=closeModal;modalEl.querySelector('[data-modal-action="add-stage"]').onclick=()=>{program.stages.push({id:uid(),name:`Ступень ${program.stages.length+1}`,templateIds:[],targetWorkouts:8});draw()};modalEl.querySelectorAll('[data-stage-up],[data-stage-down]').forEach(button=>button.onclick=()=>{const id=button.dataset.stageUp||button.dataset.stageDown,index=program.stages.findIndex(stage=>stage.id===id),swap=button.dataset.stageUp?index-1:index+1;[program.stages[index],program.stages[swap]]=[program.stages[swap],program.stages[index]];draw()});modalEl.querySelectorAll('[data-stage-delete]').forEach(button=>button.onclick=()=>{const stage=program.stages.find(item=>item.id===button.dataset.stageDelete);if(!stage)return;if(stage.id===program.activeStageId){alert('Нельзя удалить текущую ступень. Измени её настройки или сначала перейди дальше.');return}if(stageWorkoutCount(state.workouts,program.id,stage.id)){alert('Нельзя удалить ступень с уже засчитанными тренировками. История должна остаться целой.');return}program.stages=program.stages.filter(item=>item.id!==stage.id);draw()});modalEl.querySelector('[data-modal-action="save"]').onclick=async()=>{program.name=program.name.trim()||'Программа';program.templateIds=[...new Set(program.stages.flatMap(stage=>stage.templateIds))];program.updatedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');closeModal();render()};modalEl.querySelector('[data-modal-action="delete"]')?.addEventListener('click',async()=>{if(confirm('Удалить программу? История тренировок сохранится.')){program.deletedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');closeModal();render()}})};draw()})}
 
@@ -526,7 +779,7 @@ function programEditor(existing=null){
   const available=state.templates.filter(template=>!template.deletedAt);
   modal('',modalEl=>{
     const draw=()=>{
-      const stageForms=program.stages.map((stage,index)=>`<section class="card program-editor-stage"><div class="row between"><strong>Ступень ${index+1}</strong><span class="row"><button class="icon-btn stage-order" data-stage-up="${stage.id}" ${index===0?'disabled':''} aria-label="Выше">↑</button><button class="icon-btn stage-order" data-stage-down="${stage.id}" ${index===program.stages.length-1?'disabled':''} aria-label="Ниже">↓</button>${program.stages.length>1?`<button class="icon-btn stage-order" data-stage-delete="${stage.id}" aria-label="Удалить">×</button>`:''}</span></div><div class="field" style="margin-top:10px"><label>Название ступени</label><input data-stage-name="${stage.id}" value="${esc(stage.name)}"></div><div class="field" style="margin-top:9px"><label>Переход после тренировок</label><input data-stage-target="${stage.id}" type="number" min="1" inputmode="numeric" value="${stage.targetWorkouts}"></div><div class="field" style="margin-top:9px"><label>Минимальный срок, недель</label><input data-stage-weeks="${stage.id}" type="number" min="0" inputmode="numeric" value="${stage.minWeeks||0}"></div><div class="field" style="margin-top:9px"><label>Дата начала ступени</label><input data-stage-start="${stage.id}" type="date" value="${esc(stage.startedAt||'')}"></div><div class="group-title">Шаблоны ступени</div>${available.length?available.map(template=>`<label class="list-item"><span class="row grow"><span class="template-color" style="height:28px;background:${template.color||COLORS[0]}"></span>${esc(template.name)}</span><input style="width:auto" type="checkbox" data-stage-template="${stage.id}" value="${template.id}" ${stage.templateIds.includes(template.id)?'checked':''}></label>`).join(''):'<div class="notice">Сначала создай шаблоны во вкладке «Шаблоны».</div>'}</section>`).join('');
+      const stageForms=program.stages.map((stage,index)=>`<section class="card program-editor-stage"><div class="row between"><strong>Ступень ${index+1}</strong><span class="row"><button class="icon-btn stage-order" data-stage-up="${stage.id}" ${index===0?'disabled':''} aria-label="Выше">↑</button><button class="icon-btn stage-order" data-stage-down="${stage.id}" ${index===program.stages.length-1?'disabled':''} aria-label="Ниже">↓</button>${program.stages.length>1?`<button class="icon-btn stage-order" data-stage-delete="${stage.id}" aria-label="Удалить">×</button>`:''}</span></div><div class="field" style="margin-top:10px"><label>Название ступени</label><input data-stage-name="${stage.id}" value="${esc(stage.name)}"></div><div class="field" style="margin-top:9px"><label>Переход после тренировок</label><input data-stage-target="${stage.id}" type="number" min="1" inputmode="numeric" value="${stage.targetWorkouts}"></div><div class="field" style="margin-top:9px"><label>Минимальный срок, недель</label><input data-stage-weeks="${stage.id}" type="number" min="0" inputmode="numeric" value="${stage.minWeeks||0}"></div><div class="field" style="margin-top:9px"><label>Дата начала ступени</label><input data-stage-start="${stage.id}" type="date" value="${esc(stage.startedAt||'')}"></div><div class="group-title">Шаблоны ступени</div>${available.length?available.map(template=>`<label class="list-item"><span class="row grow"><span class="template-color" style="height:28px;background:${template.color||COLORS[0]}"></span>${esc(template.name)}</span><input style="width:auto" type="checkbox" data-stage-template="${stage.id}" value="${template.id}" ${stage.templateIds.includes(template.id)?'checked':''}></label>`).join(''):'<div class="notice">Сначала создай шаблоны в «Библиотеке» → «Шаблоны».</div>'}</section>`).join('');
       modalEl.innerHTML=`<div class="editor-modal-header" data-editor-close-handle><span class="workout-drag-handle" aria-hidden="true"></span><h2>${existing?'Программа':'Новая программа'}</h2></div><div class="stack"><div class="field"><label>Название</label><input id="pName" value="${esc(program.name)}"></div><div class="subtitle">Переход откроется, когда выполнены и число тренировок, и минимальный срок.</div><div class="stack">${stageForms}</div><button class="btn full" data-modal-action="add-stage">+ Добавить ступень</button><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Сохранить</button></div>${existing?'<button class="btn danger full" data-modal-action="delete">Удалить программу</button>':''}</div>`;
       bindSwipeDownClose(modalEl.querySelector('[data-editor-close-handle]'),closeModal);
       modalEl.querySelector('#pName').oninput=event=>{program.name=event.target.value};
@@ -547,7 +800,7 @@ function programEditor(existing=null){
   });
 }
 
-function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Упражнения','Офлайн-библиотека');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||x.name.toLowerCase().includes(q))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=customExerciseEditor}
+function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Библиотека','');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||x.name.toLowerCase().includes(q))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=customExerciseEditor}
 function customExerciseEditor(){modal(`<h2>Своё упражнение</h2><div class="stack"><div class="field"><label>Название</label><input id="ceName"></div><div class="field"><label>Группа мышц</label><select id="ceGroup">${GROUPS.map(g=>`<option>${g}</option>`).join('')}</select></div><div class="field"><label>Множитель объёма</label><select id="ceMult"><option value="1">×1</option><option value="2">×2 — две гантели</option></select></div><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Создать</button></div></div>`,m=>{m.querySelector('[data-modal-action="cancel"]').onclick=closeModal;m.querySelector('[data-modal-action="save"]').onclick=async()=>{const name=m.querySelector('#ceName').value.trim();if(!name)return alert('Введите название');const ex={id:'custom:'+uid(),name,group:m.querySelector('#ceGroup').value,multiplier:Number(m.querySelector('#ceMult').value),createdAt:nowIso()};await DB.put('customExercises',ex);state.customExercises=await DB.getAll('customExercises');await repairExerciseGroups();closeModal();render()}})}
 
 function exercisePicker(onPick){
@@ -723,7 +976,7 @@ function exportHistoryCsv(){const rows=[['ДАТА','ВРЕМЯ','ТРЕНИРО
 async function importTemplates(ev){const f=ev.target.files?.[0];if(!f)return;try{const data=JSON.parse(await f.text()),arr=Array.isArray(data)?data:data.templates;if(!Array.isArray(arr))throw new Error('Нет массива templates');let added=0,updated=0;for(const raw of arr){if(!raw||typeof raw!=='object'||!String(raw.name||'').trim())continue;const t=structuredCloneSafe(raw);const existing=t.id?state.templates.find(x=>x.id===t.id):null;t.id=t.id||uid();t.color=t.color||COLORS[0];t.updatedAt=nowIso();t.createdAt=t.createdAt||nowIso();await DB.put('templates',t);existing?updated++:added++;}state.templates=await DB.getAll('templates');await repairExerciseGroups();ev.target.value='';alert(`Шаблоны импортированы. Добавлено: ${added}. Обновлено: ${updated}.`);render()}catch(e){console.error(e);alert(`Некорректный JSON шаблонов. ${e.message||''}`)}}
 function structuredCloneSafe(x){return typeof structuredClone==='function'?structuredClone(x):JSON.parse(JSON.stringify(x))}
 const backupStores=['workouts','templates','programs','customExercises','settings'];
-const localSettings=['activeWorkout','themePreference'];
+const localSettings=['activeWorkout','themePreference','pinnedProgramId'];
 
 function readBackup(transaction){
   const requests=backupStores.map(store=>req(transaction.objectStore(store).getAll()));
