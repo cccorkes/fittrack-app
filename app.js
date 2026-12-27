@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.15.2';
+const APP_VERSION='0.15.3';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -106,7 +106,7 @@ let analyticsCache={signature:null,model:null};
 let programCompletionNotice=null;
 let completedForReview=null;
 let activeExercisePicker=null;
-let historyWarmups=null,historyWarmupNotice='';
+const warmupNotices=[];
 
 // This is a one-off correction to the owner's existing history, never a rule for new sessions.
 const historyWarmupCutoff=Date.parse('2026-12-27T00:52:21Z');
@@ -114,11 +114,11 @@ function historicalWorkout(workout){
   return !workout.deletedAt&&Date.parse(workout.completedAt)<=historyWarmupCutoff;
 }
 
-function markHistoryWarmups(workouts,stamp){
+function markFirstWarmups(records,stamp,eligible){
   const rows=[];
   let count=0;
-  for(const w of workouts){
-    if(!historicalWorkout(w))continue;
+  for(const w of records){
+    if(!eligible(w))continue;
     const changes=[];
     for(const [index,exercise] of (w.exercises||[]).entries()){
       const first=exercise?.sets?.[0];
@@ -134,8 +134,8 @@ function markHistoryWarmups(workouts,stamp){
   return {stamp,rows,count};
 }
 
-function undoHistoryWarmups(workouts,undo,stamp){
-  const byId=new Map(workouts.map(w=>[w.id,w]));
+function undoFirstWarmups(records,undo,stamp){
+  const byId=new Map(records.map(w=>[w.id,w]));
   const rows=[];
   let count=0;
   for(const row of undo.rows){
@@ -157,88 +157,107 @@ function undoHistoryWarmups(workouts,undo,stamp){
   return {rows,count};
 }
 
-// Re-read in one write transaction. Never publish an in-memory change before commit.
-function changeHistoryWarmups(revert=false){
-  const tx=DB.db.transaction(['workouts','settings'],'readwrite');
-  const settings=tx.objectStore('settings'),history=tx.objectStore('workouts');
+const warmupScopes=[
+  {store:'templates',key:'templateWarmupsV1',undoKey:'templateWarmupUndoV1',manualKey:'templateWarmupsManualOnly',
+    title:'Разминка в шаблонах',label:'Шаблонов',eligible:t=>!t.deletedAt,
+    description:'В каждом сохранённом шаблоне первый подход каждого упражнения станет разминочным, даже если он единственный. Начатая тренировка останется без изменений.'},
+  {store:'workouts',key:'historyWarmupsV1',undoKey:'historyWarmupUndoV1',manualKey:'historyWarmupsManualOnly',
+    title:'Разминка в истории',label:'Тренировок',eligible:historicalWorkout,
+    description:'Первый подход каждого упражнения в тренировках, завершённых до '+new Date(historyWarmupCutoff).toLocaleString('ru-RU')+'. Включены упражнения с одним подходом и невыполненные первые подходы.'}
+];
+
+// Reread the marker and the target store in one transaction. The other scope is independent.
+function changeFirstWarmups(scope,revert=false,automatic=false){
+  const tx=DB.db.transaction([scope.store,'settings'],'readwrite');
+  const settings=tx.objectStore('settings'),store=tx.objectStore(scope.store);
   return new Promise((resolve,reject)=>{
-    const marker=settings.get('historyWarmupsV1'),undo=settings.get('historyWarmupUndoV1');
-    const active=settings.get('activeWorkout'),all=history.getAll();
+    const marker=settings.get(scope.key),undo=settings.get(scope.undoKey);
+    const active=scope.store==='workouts'?settings.get('activeWorkout'):null;
+    const manual=automatic?settings.get(scope.manualKey):null;
+    const all=store.getAll();
     let result=null;
-    tx.onabort=()=>reject(new Error('Не удалось изменить историю. Данные сохранены без изменений.'));
+    tx.onabort=()=>reject(tx.error||new Error('Не удалось сохранить отметки.'));
     tx.oncomplete=()=>resolve(result);
     all.onsuccess=()=>{
-      if(active.result?.value?.editingWorkoutId)return;
+      if(active?.result?.value?.editingWorkoutId||manual?.result)return;
       if(revert?(!undo.result||marker.result?.value?.status!=='applied'):marker.result)return;
-      const stamp=nowIso(),workouts=all.result;
-      const batch=revert?undoHistoryWarmups(workouts,undo.result.value,stamp):markHistoryWarmups(workouts,stamp);
-      if(!revert&&!batch.count)return;
+      const stamp=nowIso(),records=all.result;
+      const batch=revert?undoFirstWarmups(records,undo.result.value,stamp):markFirstWarmups(records,stamp,scope.eligible);
+      if(!revert&&!batch.count&&!automatic)return;
       const ids=new Set(batch.rows.map(row=>row.id));
-      for(const w of workouts)if(ids.has(w.id))history.put(w);
-      const value={status:revert?'undone':'applied',count:batch.count,workouts:ids.size,
+      for(const row of records)if(ids.has(row.id))store.put(row);
+      const value={status:revert?'undone':'applied',count:batch.count,[scope.store]:ids.size,
         skipped:revert?undo.result.value.count-batch.count:0};
-      settings.put({id:'historyWarmupsV1',value});
-      if(revert)settings.delete('historyWarmupUndoV1');
-      else settings.put({id:'historyWarmupUndoV1',value:batch});
+      settings.put({id:scope.key,value});
+      const canUndo=!revert&&batch.count>0;
+      if(canUndo)settings.put({id:scope.undoKey,value:batch});
+      else settings.delete(scope.undoKey);
       markBackupChange(tx);
-      result={workouts,value};
+      result={records,summary:{...value,canUndo}};
     };
   });
 }
 
-async function applyHistoryWarmups(revert=false){
-  const result=await changeHistoryWarmups(revert);
+async function applyFirstWarmups(scope,revert=false,automatic=false){
+  const result=await changeFirstWarmups(scope,revert,automatic);
   if(!result)return false;
-  state.workouts=result.workouts;
-  analyticsCache={signature:null,model:null};
+  state[scope.store]=result.records;
+  if(scope.store==='workouts')analyticsCache={signature:null,model:null};
   completedForReview=null;
-  historyWarmups={...result.value,canUndo:!revert};
+  scope.summary=result.summary;
   return true;
 }
 
-function historyWarmupSummary(){
-  const {status,count,workouts,skipped}=historyWarmups;
+function firstWarmupSummary(scope){
+  const {status,count,skipped}=scope.summary;
+  if(!count&&status==='applied')return 'Все первые подходы уже были отмечены.';
   const action=status==='applied'?'Первых подходов с отметкой «Р»':'Снято отметок разминки';
-  return `${action} — ${count}. Тренировок — ${workouts}.${skipped?' Пропущено после правок — '+skipped+'.':''}`;
+  return `${action} — ${count}. ${scope.label} — ${scope.summary[scope.store]}.${skipped?' Пропущено после правок — '+skipped+'.':''}`;
 }
 
-async function initHistoryWarmups(){
-  const marker=await DB.get('settings','historyWarmupsV1');
+async function initFirstWarmups(scope){
+  const marker=await DB.get('settings',scope.key);
   if(marker){
-    const canUndo=!!await req(DB.store('settings').getKey('historyWarmupUndoV1'));
-    historyWarmups={...marker.value,canUndo};
+    const canUndo=!!await req(DB.store('settings').getKey(scope.undoKey));
+    scope.summary={...marker.value,canUndo};
     return;
   }
-  if(!state.workouts.some(historicalWorkout))return;
-  // An explicit restore of an older backup must reproduce the selected snapshot.
-  if(await DB.get('settings','historyWarmupsManualOnly'))return;
+  if(!state[scope.store].some(scope.eligible))return;
+  // Only the owner's configured phone is eligible for automatic changes.
+  if(await DB.get('settings',scope.manualKey))return;
   const connection=(await DB.get('settings','githubBackup'))?.value;
   if(connection?.owner?.toLowerCase()!=='cccorkes'||!connection.sha||!connection.repoId)return;
-  if(state.active?.editingWorkoutId){
-    historyWarmupNotice='После редактирования открой FitTrack заново, чтобы отметить разминку в истории.';
+  if(scope.store==='workouts'&&state.active?.editingWorkoutId){
+    warmupNotices.push('После редактирования открой FitTrack заново, чтобы отметить разминку в истории.');
     return;
   }
-  if(await applyHistoryWarmups())historyWarmupNotice=historyWarmupSummary()+' Отмена доступна в настройках.';
+  if(await applyFirstWarmups(scope,false,true)&&scope.summary.count){
+    warmupNotices.push(`${scope.title}. ${firstWarmupSummary(scope)} Отмена доступна в настройках.`);
+  }
 }
 
-function historyWarmupCard(){
-  if(!historyWarmups&&!state.workouts.some(w=>historicalWorkout(w)&&w.exercises?.some(e=>e.sets?.[0]&&e.sets[0].warmup!==true)))return '';
-  return `<section class="card stack"><div class="workout-title">Разминка в истории</div>
-    <div class="subtitle">${historyWarmups?esc(historyWarmupSummary()):'Первый подход каждого упражнения в тренировках, завершённых до '+new Date(historyWarmupCutoff).toLocaleString('ru-RU')+'. Разминка исключается из рабочего объёма и рекордов.'}</div>
-    ${!historyWarmups||historyWarmups.canUndo?`<button class="btn full" data-history-warmups>${historyWarmups?'Отменить отметки в истории':'Отметить первые подходы'}</button>`:''}</section>`;
+function firstWarmupCard(scope){
+  const summary=scope.summary;
+  if(!summary&&!state[scope.store].some(row=>scope.eligible(row)&&row.exercises?.some(e=>e.sets?.[0]&&e.sets[0].warmup!==true)))return '';
+  const attr=scope.store==='templates'?'data-template-warmups':'data-history-warmups';
+  const cancel=scope.store==='templates'?'Отменить отметки в шаблонах':'Отменить отметки в истории';
+  return `<section class="card stack"><div class="workout-title">${scope.title}</div>
+    <div class="subtitle">${esc(summary?firstWarmupSummary(scope):scope.description)}</div>
+    ${!summary||summary.canUndo?`<button class="btn full" data-warmup-store="${scope.store}" ${attr}>${summary?cancel:'Отметить первые подходы'}</button>`:''}</section>`;
 }
 
-async function handleHistoryWarmups(event){
-  if(state.active?.editingWorkoutId)return alert('Сначала закончи редактирование тренировки.');
-  const revert=!!historyWarmups;
-  if(!confirm(revert?'Снять массовые отметки? Тренировки, изменённые после разметки, останутся как есть.':'Отметить первые подходы в истории как разминку? Включены упражнения с одним подходом и невыполненные первые подходы.'))return;
+async function handleFirstWarmups(event){
   const button=event.currentTarget;
+  const scope=warmupScopes.find(item=>item.store===button.dataset.warmupStore);
+  if(scope.store==='workouts'&&state.active?.editingWorkoutId)return alert('Сначала закончи редактирование тренировки.');
+  const revert=!!scope.summary;
+  const question=revert?'Снять массовые отметки? Записи, изменённые после разметки, останутся как есть.':scope.description+' Отметить первые подходы?';
+  if(!confirm(scope.title+'\n\n'+question))return;
   button.disabled=true;
   try{
-    if(!await applyHistoryWarmups(revert))return alert('История изменилась. Открой приложение заново.');
-    historyWarmupNotice='';
+    if(!await applyFirstWarmups(scope,revert))return alert('Данные изменились. Открой приложение заново.');
     render();
-  }catch{alert('История не изменилась. Попробуй ещё раз.')}
+  }catch{alert('Изменения не сохранены. Попробуй ещё раз.')}
   finally{button.disabled=false}
 }
 
@@ -258,8 +277,10 @@ async function init(){
   // Normalize retired or malformed saved preferences without touching any workout data.
   if(themePreference?.value&&themePreference.value!==state.theme)await DB.put('settings',{...themePreference,value:state.theme});
   applyTheme();
-  try{await initHistoryWarmups()}
-  catch{historyWarmupNotice='Разминка в истории не обновлена. Попробуй снова в настройках.'}
+  for(const scope of warmupScopes){
+    try{await initFirstWarmups(scope)}
+    catch{warmupNotices.push(scope.title+'. Изменения не сохранены. Попробуй снова в настройках.')}
+  }
   await startBackups();
   render();
   window.addEventListener('popstate',()=>activeExercisePicker?.closeFromHistory());
@@ -429,13 +450,12 @@ function renderDiary(){
   const update=review?.changes.length?'<button class="btn full template-soft tu-offer" data-review>Обновить шаблон по результатам ›</button>':'';
   const notice=programCompletionNotice?`<div class="notice program-completion-notice"><strong>${esc(programCompletionNotice.title)}</strong><br>${esc(programCompletionNotice.text)}</div>`:'';programCompletionNotice=null;
   app.innerHTML=shell(`<div class="calendar">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(x=>`<span>${x}</span>`).join('')}${days.map(d=>`<button class="${d.toDateString()===today.toDateString()?'today':''}">${d.getDate()}</button>`).join('')}</div>${notice}${update}<button class="notice" data-nav="settings" id="backup-warning" ${backupError?'':'hidden'}>${esc(backupError)}</button>${sectionInfo('diary')}<div class="diary-weeks">${cards}</div>${diaryLaunch()}`,'Дневник',new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric'}).format(today));
-  if(historyWarmupNotice){
+  if(warmupNotices.length){
     const info=document.createElement('button');
     info.className='notice full';
-    info.textContent=historyWarmupNotice;
-    info.onclick=()=>{historyWarmupNotice='';state.screen='settings';render()};
+    info.textContent=warmupNotices.splice(0).join(' ');
+    info.onclick=()=>{state.screen='settings';render();window.scrollTo(0,0)};
     app.querySelector('.calendar').after(info);
-    historyWarmupNotice='';
   }
   app.querySelector('[data-action="new-workout"]')?.addEventListener('click',openNewWorkoutMenu);
   bindProgramLaunches(app);
@@ -1524,8 +1544,8 @@ function renderSettings(){
   const groupAuditCard=unresolved.length?`<div class="card"><div class="workout-title">Нераспознанные группы</div><div class="subtitle">Эти названия не удалось однозначно сопоставить с библиотекой. Пришлите список, чтобы назначить группы вручную.</div><div class="group-audit-list">${unresolved.map(name=>`<div>${esc(name)}</div>`).join('')}</div><button class="btn full" style="margin-top:12px" data-action="copy-unresolved">Скопировать список</button></div>`:`<div class="card"><div class="workout-title">Группы упражнений</div><div class="subtitle">Все упражнения с группой «Другое» удалось сопоставить либо таких упражнений нет.</div></div>`;
   app.innerHTML=shell(`<div class="stack">${sectionInfo('settings')}<div class="card"><div class="workout-title">FitTrack V${APP_VERSION}</div><div class="subtitle">Данные хранятся на этом устройстве.</div></div>${backupCardHtml()}${backupCard}${themeCard}${groupAuditCard}<div class="card"><div class="workout-title">FitSession</div><div class="subtitle">Импорт CSV можно запускать в любой момент. Повторный импорт того же файла не создаёт дубли.</div><input id="fitImport" type="file" accept=".csv,text/csv" style="margin-top:12px"><button class="btn full" style="margin-top:9px" data-action="export-csv">Экспорт истории CSV</button></div><div class="card"><div class="workout-title">Шаблоны</div><div class="subtitle">Импорт / экспорт всех шаблонов.</div><button class="btn full" style="margin-top:12px" data-action="export-templates">Экспорт шаблонов JSON</button><input id="templateImport" type="file" accept=".json,application/json" style="margin-top:9px"></div></div>`,'Настройки','Данные и оформление');
   bindBackupSettings();
-  app.querySelector('#backup-status').closest('section').insertAdjacentHTML('beforebegin',historyWarmupCard());
-  app.querySelector('[data-history-warmups]')?.addEventListener('click',handleHistoryWarmups);
+  app.querySelector('#backup-status').closest('section').insertAdjacentHTML('beforebegin',warmupScopes.map(firstWarmupCard).join(''));
+  app.querySelectorAll('[data-warmup-store]').forEach(button=>button.onclick=handleFirstWarmups);
   app.querySelector('#fitImport').onchange=importFitSession;
   app.querySelector('[data-action="export-csv"]').onclick=exportHistoryCsv;
   app.querySelector('[data-action="export-templates"]').onclick=()=>downloadJson('fittrack-templates.json',{app:'FitTrack',kind:'templates',version:APP_VERSION,createdAt:nowIso(),templates:state.templates.filter(t=>!t.deletedAt)});
@@ -1672,7 +1692,7 @@ function exportHistoryCsv(){const rows=[['ДАТА','ВРЕМЯ','ТРЕНИРО
 async function importTemplates(ev){const f=ev.target.files?.[0];if(!f)return;try{const data=JSON.parse(await f.text()),arr=Array.isArray(data)?data:data.templates;if(!Array.isArray(arr))throw new Error('Нет массива templates');let added=0,updated=0;for(const raw of arr){if(!raw||typeof raw!=='object'||!String(raw.name||'').trim())continue;const t=structuredCloneSafe(raw);const existing=t.id?state.templates.find(x=>x.id===t.id):null;t.id=t.id||uid();t.color=t.color||COLORS[0];t.updatedAt=nowIso();t.createdAt=t.createdAt||nowIso();await DB.put('templates',t);existing?updated++:added++;}state.templates=await DB.getAll('templates');await repairExerciseGroups();ev.target.value='';alert(`Шаблоны импортированы. Добавлено: ${added}. Обновлено: ${updated}.`);render()}catch(e){console.error(e);alert(`Некорректный JSON шаблонов. ${e.message||''}`)}}
 function structuredCloneSafe(x){return typeof structuredClone==='function'?structuredClone(x):JSON.parse(JSON.stringify(x))}
 const backupStores=['workouts','templates','programs','customExercises','settings'];
-const localSettings=['activeWorkout','themePreference','pinnedProgramId','historyWarmupsV1'];
+const localSettings=['activeWorkout','themePreference','pinnedProgramId','historyWarmupsV1','templateWarmupsV1'];
 
 function readBackup(transaction){
   const requests=backupStores.map(store=>req(transaction.objectStore(store).getAll()));
@@ -1758,12 +1778,12 @@ function replaceFromBackup(data,connection){
       for(const store of backupStores){
         const target=transaction.objectStore(store);
         if(store==='settings'){
-          for(const key of [...localSettings,'beforeRestore','historyWarmupUndoV1'])target.delete(key);
+          for(const key of [...localSettings,'beforeRestore','historyWarmupUndoV1','templateWarmupUndoV1'])target.delete(key);
         }else target.clear();
         for(const record of data[store])target.add(record);
       }
       const settings=transaction.objectStore('settings');
-      settings.put({id:'historyWarmupsManualOnly',value:true});
+      for(const scope of warmupScopes)settings.put({id:scope.manualKey,value:true});
       if(hasBackupData(previous))settings.put({id:'beforeRestore',value:previous});
       if(connection){
         const revision=uid();
