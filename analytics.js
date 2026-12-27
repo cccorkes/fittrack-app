@@ -21,10 +21,13 @@
     return w>0&&r>0?w*(1+r/30):null;
   };
   const METADATA={
+    holdWeight:{title:'Вес удержания',text:'Наибольший вес в выполненном рабочем удержании за тренировку. Удержания не добавляют повторений или тоннажа.'},
+    unweightedBest:{title:'Лучший подход без веса',text:'Максимум повторений в одном рабочем подходе без дополнительного веса за тренировку. Пустое поле и 0 кг означают собственный вес.'},
+    extraWeight:{title:'Дополнительный вес',text:'Наибольшее отягощение за тренировку. Собственный вес не прибавляется.'},
     workouts:{title:'Тренировки',text:'Количество тренировок за выбранный период. Изменение показывает разницу с предыдущим таким же периодом.'},
     sets:{title:'Подходы',text:'Количество выполненных подходов за выбранный период. Подходы с отметкой «Р» (разминка) исключены.'},
     reps:{title:'Повторения',text:'Сумма повторений во всех выполненных рабочих подходах за выбранный период.'},
-    volume:{title:'Объём',text:'Общий объём работы: вес × повторения для всех выполненных рабочих подходов. Для упражнений с двумя гантелями применяется сохранённый множитель объёма.'},
+    volume:{title:'Объём',text:'Общий объём работы: вес × повторения для всех выполненных рабочих подходов. Для упражнений с двумя гантелями учитывается вес обеих гантелей.'},
     peakWeight:{title:'Peak Weight',text:'Самый большой записанный рабочий вес за тренировку. Отображается динамика по тренировкам выбранного периода.'},
     estimated1RM:{title:'Estimated 1RM',text:'Расчётный вес для одного повторения. Используется формула Эпли: вес × (1 + повторения / 30). Это приблизительная оценка по вашим рабочим подходам.'},
     workingWeight:{title:'Working Weight',text:'Медианный вес выполненных подходов за тренировку. Медиана меньше зависит от одного лёгкого или необычного подхода.'},
@@ -68,7 +71,7 @@
     return (!templateId&&!nameKey)||(!!templateId&&workout?.templateId===templateId)||(!!nameKey&&templateNameKey(workout?.name)===nameKey);
   };
   const rawSet=item=>item?.set||item;
-  const validSet=item=>{const set=rawSet(item);return set&&set.done!==false&&set.warmup!==true&&number(set.reps)>0};
+  const validSet=item=>{const set=rawSet(item);return set&&!mapping.isHold(item.exercise?.name)&&set.done!==false&&set.warmup!==true&&number(set.reps)>0};
   const weightedSet=item=>{const set=rawSet(item);return validSet(item)&&number(set.weight)>0};
   const workoutDate=workout=>workout?.startedAt||workout?.completedAt;
   const mondayKey=value=>{const d=startOfLocalDay(value);const offset=(d.getDay()+6)%7;d.setDate(d.getDate()-offset);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
@@ -77,7 +80,7 @@
     return {
       sets:completed.length,
       reps:completed.reduce((sum,item)=>sum+number(item.set.reps),0),
-      volume:completed.reduce((sum,item)=>sum+number(item.set.weight)*number(item.set.reps)*number(item.exercise.multiplier||1),0),
+      volume:completed.reduce((sum,item)=>sum+number(item.set.weight)*number(item.set.reps)*mapping.multiplier(item.exercise),0),
       peakWeight:weighted.length?Math.max(...weighted.map(item=>number(item.set.weight))):null,
       estimated1RM:weighted.length?Math.max(...weighted.map(item=>estimated1RM(item.set.weight,item.set.reps))):null,
       workingWeight:weighted.length?median(weighted.map(item=>number(item.set.weight))):null
@@ -94,7 +97,7 @@
     const source=(workouts||[]).filter(workout=>!workout?.deletedAt&&dateOf(workoutDate(workout))&&matchesTemplate(workout,templateFilter)).sort((a,b)=>dateOf(workoutDate(a))-dateOf(workoutDate(b)));
     const exercises=new Map();
     source.forEach(workout=>{
-      (workout.exercises||[]).forEach(exercise=>{
+      (workout.exercises||[]).map(mapping.viewExercise).forEach(exercise=>{
         const key=exerciseKey(exercise);if(!key)return;
         if(!exercises.has(key))exercises.set(key,{key,name:mapping.canonicalName(exercise.name)||'Упражнение',group:exercise.group||'',workouts:[]});
         const item=exercises.get(key);
@@ -114,7 +117,21 @@
   };
   const exerciseAnalytics=(model,key,periodId)=>{
     const exercise=model.exercises.find(item=>item.key===key);if(!exercise)return null;
-    const bounds=periodBounds(periodId,model.now),sessions=exercise.workouts.map(item=>({...item,metrics:pointMetrics(item.sets)})).filter(item=>item.metrics.sets>0);
+    const hold=mapping.isHold(exercise.name),bodyweight=mapping.isBodyweight(exercise.name);
+    const bounds=periodBounds(periodId,model.now);
+    const sessions=exercise.workouts.map(item=>{
+      const metrics=pointMetrics(item.sets);
+      if(hold){
+        const weights=item.sets.map(row=>row.set).filter(s=>s.done!==false&&!s.warmup&&number(s.weight)>0).map(s=>number(s.weight));
+        metrics.holdWeight=weights.length?Math.max(...weights):null;
+      }
+      if(bodyweight){
+        const free=item.sets.filter(row=>validSet(row)&&Number(row.set.weight??0)===0);
+        metrics.unweightedBest=free.length?Math.max(...free.map(row=>number(row.set.reps))):null;
+        metrics.extraWeight=metrics.peakWeight;
+      }
+      return {...item,metrics};
+    }).filter(item=>item.metrics.sets>0||item.metrics.holdWeight>0);
     const current=sessions.filter(item=>inBounds(item.date,bounds)),previous=bounds.previousStart?sessions.filter(item=>inBounds(item.date,bounds,true)):[];
     const allSets=sessions.flatMap(item=>item.sets).filter(weightedSet),beforeStart=bounds.start?sessions.filter(item=>dateOf(item.date)<bounds.start).flatMap(item=>item.sets).filter(weightedSet):[];
     const totals=pointMetrics(current.flatMap(item=>item.sets)),previousTotals=pointMetrics(previous.flatMap(item=>item.sets));

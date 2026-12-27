@@ -49,17 +49,42 @@
       .replace(/\s+/g,' ');
   }
 
-  // Only these exact pairs were confirmed to represent the same movement.
-  const pullNames=[
+  // The first spelling is displayed. Matching is exact, never by muscle or substring.
+  const french='Французский жим с гантелями лёжа';
+  const benchHold='Удержание штанги лёжа',oldHold='Удержание штанги горизонтально';
+  const nameGroups=[
     ['Тяга нижнего блока','Тяга блока к груди сидя'],
-    ['Тяга верхнего блока широким хватом','Тяга верхнего блока к груди']
+    ['Тяга верхнего блока широким хватом','Тяга верхнего блока к груди'],
+    ['Гакк-приседания','Гакк-приседания в тренажере'],
+    ['Жим гантелей на наклонной скамье','Жим гантелей лёжа на наклонной скамье'],
+    [french,'Французский жим с гантелями','Разгибание гантелей лёжа','Разгибание рук с гантелями лёжа'],
+    ['Армейский жим штанги стоя','Армейский жим','Жим штанги стоя'],
+    ['Махи гантелей в стороны','Махи с гантелями стоя'],
+    ['Жим платформы одной ногой','Жим платформы по одной ноге','Жим ногами одной ногой','Жим ногами'],
+    ['Тяга штанги к подбородку широким хватом','Тяга к подбородку широким хватом','Тяга штанги к подбородку'],
+    [benchHold,oldHold],
+    ['Отжимания от пола','Отжимания'],
+    ['Молотковые сгибания стоя поочерёдно','Молотковые сгибания','Подъем гантелей на бицепс молотковым хватом попеременно стоя'],
+    ['Сгибание рук с гантелями стоя с супинацией поочерёдно','Подъем гантелей на бицепс с супинацией попеременно стоя'],
+    ['Сгибание рук с гантелями стоя одновременно','Подъем гантелей на бицепс одновременно стоя']
   ];
   const key=name=>String(name??'').trim().toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ');
-  const pulls=new Map(pullNames.flatMap(pair=>pair.map(name=>[key(name),pair])));
-  const isPull=name=>pulls.has(key(name));
-  const canonicalName=name=>pulls.get(key(name))?.[0]??name;
+  const aliases=new Map(nameGroups.flatMap(group=>group.map(name=>[key(name),group])));
+  const hasAlias=name=>aliases.has(key(name));
+  const canonicalName=name=>aliases.get(key(name))?.[0]??name;
   const exerciseKey=name=>key(canonicalName(name));
-  const searchNames=name=>(pulls.get(key(name))||[name]).map(key).join(' ');
+  const searchNames=name=>(aliases.get(key(name))||[name]).map(key).join(' ');
+  const isHold=name=>canonicalName(name)===benchHold||key(name)==='удержание платформы одной ногой';
+  const multiplier=exercise=>canonicalName(exercise.name)===french?2:(Number(exercise.multiplier)||1);
+  const isBodyweight=name=>/^(отжимания|обратные отжимания|подтягивания)(?: |$)/u.test(key(name))&&!key(name).includes('гравитрон');
+
+  // The imported horizontal holds used the repetitions field for kilograms.
+  // Only project those rows for display and calculations, leaving the source intact.
+  function viewExercise(exercise){
+    if(key(exercise.name)!==key(oldHold))return exercise;
+    return {...exercise,name:benchHold,group:'Грудь',sets:(exercise.sets||[]).map(s=>
+      (s.weight==null||s.weight==='')&&Number(s.reps)>0?{...s,weight:Number(s.reps),reps:0}:s)};
+  }
 
   function buildExerciseIndex(exercises,aliases=DEFAULT_GROUP_ALIASES){
     const index=new Map();
@@ -71,7 +96,7 @@
       const key=normalizeExerciseName(exercise?.name);
       if(!key||!exercise?.group)continue;
       if(index.get(key)?.some(item=>item.alias)){
-        if(!exercise.builtin||!isPull(exercise.name))continue;
+        if(!exercise.builtin||!hasAlias(exercise.name))continue;
         index.delete(key);
       }
       if(!index.has(key))index.set(key,[]);
@@ -89,5 +114,5 @@
   }
 
   return {DEFAULT_GROUP_ALIASES,normalizeExerciseName,buildExerciseIndex,resolveExercise,
-    isPull,canonicalName,exerciseKey,searchNames};
+    hasAlias,canonicalName,exerciseKey,searchNames,isHold,isBodyweight,multiplier,viewExercise};
 });

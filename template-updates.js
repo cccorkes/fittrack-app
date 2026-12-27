@@ -24,9 +24,9 @@ function compareTemplate(template,workout,latest){
   const planned=template.exercises||[],actual=workout.exercises||[];
   const byExercise=new Map(),changes=[],missing=[],order=[];
   const stale=latest?.id!==workout.id||Date.parse(template.updatedAt)>Date.parse(workout.completedAt);
+  const mapping=FitTrackExerciseMapping;
   const same=(a,b)=>{
-    const mapping=FitTrackExerciseMapping;
-    if(!mapping.isPull(a.name)&&!mapping.isPull(b.name)&&a.exerciseId&&b.exerciseId)return a.exerciseId===b.exerciseId;
+    if(!mapping.hasAlias(a.name)&&!mapping.hasAlias(b.name)&&a.exerciseId&&b.exerciseId)return a.exerciseId===b.exerciseId;
     return !!mapping.exerciseKey(a.name)&&mapping.exerciseKey(a.name)===mapping.exerciseKey(b.name);
   };
   const numeric=n=>(typeof n==='number'||typeof n==='string'&&n.trim()!=='')&&Number.isFinite(Number(n));
@@ -59,7 +59,7 @@ function compareTemplate(template,workout,latest){
       order.push({addition,name:exercise.name});
       continue;
     }
-    if(Number(exercise.multiplier||1)!==Number(target.multiplier||1)){
+    if(mapping.multiplier(exercise)!==mapping.multiplier(target)){
       ambiguous=true;continue;
     }
     const index=planned.indexOf(target),original=target.sets||[];
