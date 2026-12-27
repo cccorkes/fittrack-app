@@ -3,10 +3,10 @@
 // Pure, UI-independent analytics layer. It intentionally derives every metric
 // from the workout history so no calculated data can get out of sync.
 (function(root,factory){
-  const api=factory();
+  const api=factory(typeof module==='object'&&module.exports?require('./exercise-mapping.js'):root.FitTrackExerciseMapping);
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.FitTrackAnalytics=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(){
+})(typeof globalThis!=='undefined'?globalThis:this,function(mapping){
   const PERIODS={
     '30d':{label:'30 дней',days:30},
     '3m':{label:'3 месяца',months:3},
@@ -57,7 +57,7 @@
   // history. The visible exercise name is therefore the stable analytical
   // identity; it also joins old rows without exerciseId to newer records.
   const exerciseKey=exercise=>{
-    const name=String(exercise?.name??'').trim().toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/\s+/g,' ');
+    const name=mapping.exerciseKey(exercise?.name);
     if(name)return `name:${name}`;
     const id=String(exercise?.exerciseId||exercise?.id||'').trim().toLocaleLowerCase('ru');
     return id?`id:${id}`:'';
@@ -96,7 +96,7 @@
     source.forEach(workout=>{
       (workout.exercises||[]).forEach(exercise=>{
         const key=exerciseKey(exercise);if(!key)return;
-        if(!exercises.has(key))exercises.set(key,{key,name:exercise.name||'Упражнение',group:exercise.group||'',workouts:[]});
+        if(!exercises.has(key))exercises.set(key,{key,name:mapping.canonicalName(exercise.name)||'Упражнение',group:exercise.group||'',workouts:[]});
         const item=exercises.get(key);
         // Imported records can have an empty or generic group while later
         // library-backed records contain the useful label.

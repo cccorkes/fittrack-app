@@ -24,8 +24,11 @@ function compareTemplate(template,workout,latest){
   const planned=template.exercises||[],actual=workout.exercises||[];
   const byExercise=new Map(),changes=[],missing=[],order=[];
   const stale=latest?.id!==workout.id||Date.parse(template.updatedAt)>Date.parse(workout.completedAt);
-  const same=(a,b)=>a.exerciseId&&b.exerciseId?a.exerciseId===b.exerciseId:
-    !!stageTemplateName(a.name)&&stageTemplateName(a.name)===stageTemplateName(b.name);
+  const same=(a,b)=>{
+    const mapping=FitTrackExerciseMapping;
+    if(!mapping.isPull(a.name)&&!mapping.isPull(b.name)&&a.exerciseId&&b.exerciseId)return a.exerciseId===b.exerciseId;
+    return !!mapping.exerciseKey(a.name)&&mapping.exerciseKey(a.name)===mapping.exerciseKey(b.name);
+  };
   const numeric=n=>(typeof n==='number'||typeof n==='string'&&n.trim()!=='')&&Number.isFinite(Number(n));
   const usable=s=>s&&s.done!==false&&numeric(s.reps)&&Number(s.reps)>0;
   const hasWeight=s=>numeric(s.weight)&&Number(s.weight)>=0;
@@ -184,8 +187,8 @@ function openTemplateReview(reviews){
       title='Добавить упражнение';
       detail=c.sets.map(setText).join(' · ');
       if(review.missing.length){
-        extra=`<select data-replace="${id}" aria-label="Добавить или заменить · ${esc(c.exercise.name)}">
-          <option value="-1">Добавить в конец</option>${review.missing.map(i=>`<option value="${i}" ${i===c.replace?'selected':''}>Заменить · ${esc(review.template.exercises[i].name)}</option>`).join('')}</select>`;
+        extra=`<select data-replace="${id}" aria-label="Добавить или заменить · ${esc(FitTrackExerciseMapping.canonicalName(c.exercise.name))}">
+          <option value="-1">Добавить в конец</option>${review.missing.map(i=>`<option value="${i}" ${i===c.replace?'selected':''}>Заменить · ${esc(FitTrackExerciseMapping.canonicalName(review.template.exercises[i].name))}</option>`).join('')}</select>`;
         title='Включить в шаблон';
       }
     }else if(c.type==='warmup'){
@@ -206,7 +209,7 @@ function openTemplateReview(reviews){
   function section(r){
     const {template:t,workout:w}=r;
     const blocks=[...r.byExercise].map(([exercise,changes])=>`<div class="tu-group">
-      ${exercise?`<strong>${esc(exercise.name)}</strong>`:''}${changes.map(c=>option(r,c)).join('')}</div>`).join('');
+      ${exercise?`<strong>${esc(FitTrackExerciseMapping.canonicalName(exercise.name))}</strong>`:''}${changes.map(c=>option(r,c)).join('')}</div>`).join('');
     return `<section class="tu-section">
       <div class="row between"><strong>${esc(t.name)}</strong><small>${fmtAnalyticsDate(w.completedAt)}</small></div>
       ${templateUsage(t)}
@@ -231,7 +234,7 @@ function openTemplateReview(reviews){
       const group=input.closest('.tu-group');
       group.hidden=!list.some((e,i)=>i&&e.index<list[i-1].index);
       if(group.hidden)input.checked=change.selected=false;
-      group.querySelector('small').textContent=list.map(e=>e.name).join(' → ');
+      group.querySelector('small').textContent=list.map(e=>FitTrackExerciseMapping.canonicalName(e.name)).join(' → ');
     }
     const count=selected().length;
     apply.disabled=!count;

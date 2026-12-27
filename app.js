@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.15.6';
+const APP_VERSION='0.15.7';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -18,7 +18,8 @@ const THEMES={
 };
 const GROUPS=['Грудь','Спина','Ноги','Плечи','Бицепс','Трицепс','Ягодицы','Пресс','Икры','Предплечья','Трапеции','Задняя поверхность бедра','Квадрицепс','Кардио'];
 const EXERCISES=[];
-const addEx=(group,names,m=1,options={})=>names.forEach(name=>EXERCISES.push({id:'builtin:'+slug(name),name,group,multiplier:m,builtin:true,...options}));
+// Keep the original slug for templates and workouts saved before a display rename.
+const addEx=(group,names,m=1,options={})=>names.forEach(name=>EXERCISES.push({id:'builtin:'+slug(name),name:FitTrackExerciseMapping.canonicalName(name),group,multiplier:m,builtin:true,...options}));
 function slug(s){return s.toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/gi,'-').replace(/^-|-$/g,'')}
 addEx('Грудь',['Жим штанги лёжа','Жим штанги лёжа узким хватом','Жим штанги на наклонной скамье','Жим штанги на скамье с отрицательным наклоном','Жим в тренажёре сидя','Жим в Смите лёжа','Жим в Смите на наклонной скамье','Отжимания от пола','Отжимания на брусьях с акцентом на грудь','Сведение рук в тренажёре','Сведение рук в кроссовере стоя','Сведение рук в кроссовере снизу','Сведение рук в кроссовере сверху','Пуловер со штангой','Пуловер в блоке']);
 addEx('Грудь',['Жим гантелей лёжа','Жим гантелей на наклонной скамье','Жим гантелей на скамье с отрицательным наклоном','Разведение гантелей лёжа','Разведение гантелей на наклонной скамье','Жим гантелей нейтральным хватом'],2);
@@ -289,7 +290,10 @@ async function init(){
   if('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});
 }
 
-function allExercises(){return [...EXERCISES,...state.customExercises.map(x=>({...x,builtin:false}))].sort((a,b)=>a.name.localeCompare(b.name,'ru'))}
+function allExercises(){
+  const custom=state.customExercises.filter(x=>!FitTrackExerciseMapping.isPull(x.name)).map(x=>({...x,builtin:false}));
+  return [...EXERCISES,...custom].sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+}
 function exerciseNeedsGroupRepair(exercise){return !String(exercise?.group||'').trim()||exercise.group==='Другое'}
 function refreshUnresolvedExerciseGroups(){
   const index=FitTrackExerciseMapping.buildExerciseIndex(allExercises()),names=new Map();
@@ -472,7 +476,7 @@ function analyticsTemplateLabel(){return state.analyticsTemplateName||'Все ш
 function analyticsTemplateHistoryCount(option){return state.workouts.filter(workout=>!workout.deletedAt&&FitTrackAnalytics.matchesTemplate(workout,option)).length}
 function analyticsTemplateFilter(){return `<button class="card analytics-filter" data-select-analytics-template><span><span class="metric-label">Шаблон</span><strong>${esc(analyticsTemplateLabel())}</strong></span><span>›</span></button>`}
 function openAnalyticsTemplatePicker(){const options=analyticsTemplateOptions(),rows=[{id:null,name:'Все шаблоны'}];options.forEach(item=>rows.push(item));modal(`<h2>Аналитика по шаблону</h2><div class="subtitle">Шаблон включает привязанные тренировки и прежние записи с таким же названием.</div><div class="card analytics-picker-list">${rows.map((item,index)=>`<button class="list-item analytics-picker-option" data-analytics-template-index="${index}"><span><span class="workout-title">${esc(item.name)}</span>${item.id?`<span class="subtitle">${pluralWorkouts(analyticsTemplateHistoryCount(item))} в истории</span>`:''}</span>${(state.analyticsTemplateId||null)===item.id&&(state.analyticsTemplateName||'')===(item.id?item.name:'')?'<span class="chip">Выбран</span>':'<span>›</span>'}</button>`).join('')}</div>`,modalEl=>modalEl.querySelectorAll('[data-analytics-template-index]').forEach(button=>button.onclick=()=>{const item=rows[Number(button.dataset.analyticsTemplateIndex)];state.analyticsTemplateId=item.id;state.analyticsTemplateName=item.id?item.name:null;state.analyticsExerciseKey=null;closeModal();render()}))}
-function openAnalyticsExercisePicker(){const exercises=analyticsModel().exercises;modal(`<h2>Выбрать упражнение</h2><div class="subtitle">${state.analyticsTemplateId?`Во всех тренировках из шаблона «${esc(analyticsTemplateLabel())}».`:'По всей истории тренировок.'}</div><div class="field" style="margin-top:12px"><label>Поиск</label><input id="analyticsExerciseSearch" placeholder="Название упражнения" autofocus></div><div class="card analytics-picker-list" id="analyticsExerciseList"></div>`,modalEl=>{const input=modalEl.querySelector('#analyticsExerciseSearch'),list=modalEl.querySelector('#analyticsExerciseList');const draw=()=>{const query=input.value.toLowerCase().trim(),items=exercises.filter(item=>!query||item.name.toLowerCase().includes(query)).slice(0,100);list.innerHTML=items.length?items.map(item=>`<button class="list-item analytics-picker-option" data-analytics-exercise="${esc(item.key)}"><span><span class="workout-title">${esc(item.name)}</span><span class="subtitle">${esc(item.group||'Упражнение')}</span></span><span>›</span></button>`).join(''):'<div class="empty">Упражнений не найдено.</div>';list.querySelectorAll('[data-analytics-exercise]').forEach(button=>button.onclick=()=>{state.analyticsExerciseKey=button.dataset.analyticsExercise;closeModal();render()})};input.oninput=draw;draw()})}
+function openAnalyticsExercisePicker(){const exercises=analyticsModel().exercises;modal(`<h2>Выбрать упражнение</h2><div class="subtitle">${state.analyticsTemplateId?`Во всех тренировках из шаблона «${esc(analyticsTemplateLabel())}».`:'По всей истории тренировок.'}</div><div class="field" style="margin-top:12px"><label>Поиск</label><input id="analyticsExerciseSearch" placeholder="Название упражнения" autofocus></div><div class="card analytics-picker-list" id="analyticsExerciseList"></div>`,modalEl=>{const input=modalEl.querySelector('#analyticsExerciseSearch'),list=modalEl.querySelector('#analyticsExerciseList');const draw=()=>{const query=input.value.toLowerCase().trim(),items=exercises.filter(item=>!query||FitTrackExerciseMapping.searchNames(item.name).includes(stageTemplateName(query))).slice(0,100);list.innerHTML=items.length?items.map(item=>`<button class="list-item analytics-picker-option" data-analytics-exercise="${esc(item.key)}"><span><span class="workout-title">${esc(item.name)}</span><span class="subtitle">${esc(item.group||'Упражнение')}</span></span><span>›</span></button>`).join(''):'<div class="empty">Упражнений не найдено.</div>';list.querySelectorAll('[data-analytics-exercise]').forEach(button=>button.onclick=()=>{state.analyticsExerciseKey=button.dataset.analyticsExercise;closeModal();render()})};input.oninput=draw;draw()})}
 function bindAnalyticsControls(){app.querySelectorAll('[data-select-analytics-template]').forEach(button=>button.onclick=openAnalyticsTemplatePicker);app.querySelectorAll('[data-select-analytics-exercise]').forEach(button=>button.onclick=openAnalyticsExercisePicker)}
 function analyticsInfoButton(metric){const item=FitTrackAnalytics.METADATA[metric];return `<button class="analytics-info" data-analytics-info="${metric}" aria-label="Что означает ${esc(item?.title||metric)}">i</button>`}
 function showAnalyticsInfo(metric){const item=FitTrackAnalytics.METADATA[metric];if(!item)return;modal(`<h2>${esc(item.title)}</h2><div class="subtitle analytics-info-text">${esc(item.text)}</div><button class="btn primary full" style="margin-top:18px" data-modal-action="close">Понятно</button>`,m=>m.querySelector('[data-modal-action="close"]').onclick=closeModal)}
@@ -580,7 +584,7 @@ function normalizeTemplateExercises(template){
   }));
   normalizeExerciseOrder(template);
 }
-function compactExerciseRow(exercise,index,kind){const isWorkout=kind==='workout',isReadOnly=kind==='history',sets=exercise.sets||[];const completed=sets.filter(s=>s.done!==false).length,hasIncomplete=isReadOnly&&completed<sets.length,allDone=isWorkout&&sets.length&&sets.every(s=>s.done);const openAttr=isWorkout?'data-open-workout-exercise':isReadOnly?'data-open-history-exercise':'data-open-template-exercise';const removeAttr=isWorkout?'data-action="remove-exercise" data-eid':kind==='template'?'data-remove-te':null;const reorderAttr=!isReadOnly?`data-exercise-drag-source="${exercise.id}" title="Удерживайте и перетащите, чтобы изменить порядок"`:'';const progress=isWorkout?`${sets.filter(s=>s.done).length}/${sets.length}`:hasIncomplete?`${completed}/${sets.length}`:'';return `<div class="card compact-exercise-row ${allDone?'done':''} ${hasIncomplete?'incomplete':''}" data-exercise-row="${exercise.id}"><button class="compact-exercise-main" ${openAttr}="${exercise.id}" ${reorderAttr} aria-label="Открыть ${esc(exercise.name)}"><span class="compact-exercise-index">${index+1}</span><span class="compact-exercise-copy"><span class="compact-exercise-name">${esc(exercise.name)}</span><span class="compact-exercise-summary">${esc(exerciseSetsSummary(exercise))}</span></span>${progress?`<span class="compact-exercise-progress">${progress}</span>`:''}</button>${removeAttr?`<button class="icon-btn compact-exercise-remove" ${removeAttr}="${exercise.id}" aria-label="Удалить ${esc(exercise.name)}">×</button>`:''}</div>`}
+function compactExerciseRow(exercise,index,kind){const isWorkout=kind==='workout',isReadOnly=kind==='history',sets=exercise.sets||[];const completed=sets.filter(s=>s.done!==false).length,hasIncomplete=isReadOnly&&completed<sets.length,allDone=isWorkout&&sets.length&&sets.every(s=>s.done);const openAttr=isWorkout?'data-open-workout-exercise':isReadOnly?'data-open-history-exercise':'data-open-template-exercise';const removeAttr=isWorkout?'data-action="remove-exercise" data-eid':kind==='template'?'data-remove-te':null;const reorderAttr=!isReadOnly?`data-exercise-drag-source="${exercise.id}" title="Удерживайте и перетащите, чтобы изменить порядок"`:'';const progress=isWorkout?`${sets.filter(s=>s.done).length}/${sets.length}`:hasIncomplete?`${completed}/${sets.length}`:'';return `<div class="card compact-exercise-row ${allDone?'done':''} ${hasIncomplete?'incomplete':''}" data-exercise-row="${exercise.id}"><button class="compact-exercise-main" ${openAttr}="${exercise.id}" ${reorderAttr} aria-label="Открыть ${esc(FitTrackExerciseMapping.canonicalName(exercise.name))}"><span class="compact-exercise-index">${index+1}</span><span class="compact-exercise-copy"><span class="compact-exercise-name">${esc(FitTrackExerciseMapping.canonicalName(exercise.name))}</span><span class="compact-exercise-summary">${esc(exerciseSetsSummary(exercise))}</span></span>${progress?`<span class="compact-exercise-progress">${progress}</span>`:''}</button>${removeAttr?`<button class="icon-btn compact-exercise-remove" ${removeAttr}="${exercise.id}" aria-label="Удалить ${esc(FitTrackExerciseMapping.canonicalName(exercise.name))}">×</button>`:''}</div>`}
 function bindExerciseReorder(container,exercises,onCommit,onMove){
   const clear=()=>container.querySelectorAll('.is-reordering,.drop-before,.drop-after').forEach(row=>row.classList.remove('is-reordering','drop-before','drop-after'));
   const refreshIndexes=()=>container.querySelectorAll('.compact-exercise-index').forEach((index,row)=>{index.textContent=row+1});
@@ -630,7 +634,8 @@ function setRoleButton(set,index,editable){
 }
 
 function previousExercise(workouts,workout,exercise,templates){
-  const key=stageTemplateName(exercise.name);
+  const key=FitTrackExerciseMapping.exerciseKey(exercise.name);
+  const pull=FitTrackExerciseMapping.isPull(exercise.name);
   const started=Date.parse(workout.startedAt),name=stageTemplateName(workout.name);
   const candidates=templates.filter(t=>!t.deletedAt&&stageTemplateName(t.name)===name);
   const allowLegacy=name&&candidates.length===1&&candidates[0].id===workout.templateId;
@@ -640,11 +645,11 @@ function previousExercise(workouts,workout,exercise,templates){
     if(w.deletedAt||!Number.isFinite(time)||time>=started||time<=(latest?.time??-Infinity))continue;
     if(workout.templateId&&w.templateId!==workout.templateId&&!(allowLegacy&&!w.templateId&&stageTemplateName(w.name)===stageTemplateName(workout.name)))continue;
     const items=w.exercises||[];
-    let matches=exercise.exerciseId?items.filter(e=>e.exerciseId===exercise.exerciseId):[];
-    if(!matches.length&&key)matches=items.filter(e=>stageTemplateName(e.name)===key);
+    let matches=!pull&&exercise.exerciseId?items.filter(e=>e.exerciseId===exercise.exerciseId):[];
+    if(!matches.length&&key)matches=items.filter(e=>FitTrackExerciseMapping.exerciseKey(e.name)===key);
     if(matches.length!==1||Number(matches[0].multiplier||1)!==Number(exercise.multiplier||1))continue;
     const sets=(matches[0].sets||[]).map(s=>s.done!==false&&Number(s.reps)>0&&s.weight!=null&&s.weight!==''&&Number.isFinite(Number(s.weight))&&Number(s.weight)>=0?s:null);
-    if(sets.some(Boolean))latest={time,sets,rows:matches[0].sets};
+    if(sets.some(s=>s&&(!pull||!s.warmup)))latest={time,sets,rows:matches[0].sets};
   }
   return latest;
 }
@@ -652,8 +657,9 @@ function weightTransfer(sets,previous,undo=new Map()){
   const rows=previous.rows||previous.sets,source=new Map();
   const warm=s=>s?.warmup===true;
   // Keep the original row identities even if a set is removed while the editor is open.
-  const linked=sets.some(s=>s.templateSetId)&&rows.some(s=>s?.templateSetId);
-  const sameLength=sets.length===rows.length;
+  // Set IDs are local to a template. Between templates align by role and position.
+  const linked=!previous.other&&sets.some(s=>s.templateSetId)&&rows.some(s=>s?.templateSetId);
+  const sameLength=!previous.other&&sets.length===rows.length;
   const byRole=[[],[]],offset=[0,0];
   rows.forEach((s,i)=>byRole[Number(warm(s))].push(i));
   for(const [i,set] of sets.entries()){
@@ -684,11 +690,13 @@ function weightTransfer(sets,previous,undo=new Map()){
   return {source,undo,eligible,apply,revert,previous};
 }
 function exerciseChoice(row){
-  return {id:row.exerciseId||null,name:row.name,group:row.group||'Другое',multiplier:Number(row.multiplier)===2?2:1};
+  const name=FitTrackExerciseMapping.canonicalName(row.name);
+  const builtin=FitTrackExerciseMapping.isPull(name)&&EXERCISES.find(e=>e.name===name);
+  return {id:builtin?.id||row.exerciseId||null,name,group:builtin?.group||row.group||'Другое',multiplier:Number(row.multiplier)===2?2:1};
 }
 
 function sameChoice(row,choice){
-  return !!choice.id&&row.exerciseId===choice.id||stageTemplateName(row.name)===stageTemplateName(choice.name);
+  return !!choice.id&&row.exerciseId===choice.id||FitTrackExerciseMapping.exerciseKey(row.name)===FitTrackExerciseMapping.exerciseKey(choice.name);
 }
 
 function exerciseFromChoice(choice,planned,template){
@@ -711,15 +719,14 @@ function exerciseSwap(original,choice,live){
   return {original,kept,next};
 }
 
-function replacementHistory(exercise,live){
-  const workout=live?state.active:{startedAt:nowIso()};
+function exerciseHistory(exercise,workout,allowOther){
   const previous=previousExercise(state.workouts,workout,exercise,state.templates);
-  if(previous||!workout.templateId)return previous;
+  if(previous||!workout.templateId||!allowOther)return previous;
   const other=previousExercise(state.workouts,{startedAt:workout.startedAt},exercise,state.templates);
   return other?{...other,other:true}:null;
 }
 
-function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onClose,onDelete}={}){
+function openExerciseSetEditor(exercises,exerciseId,{mode='workout',template,onChange,onClose,onDelete}={}){
   const transfers=new Map();
   if(!exercises?.length)return;
   const isReadOnly=mode==='history',editable=!isReadOnly,trackDone=mode==='workout',layout=trackDone?'workout':editable?'template':'history';
@@ -790,8 +797,10 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
     const sets=exercise.sets??=[];
     for(const set of sets)if(!set.id)set.id=uid();
     const swapped=exercise.replacedExercise||undoSwap?.next===exercise;
-    if((trackDone&&!state.active?.editingWorkoutId||mode==='template'&&swapped)&&!transfers.has(exercise)){
-      const previous=swapped?replacementHistory(exercise,trackDone):previousExercise(state.workouts,state.active,exercise,state.templates);
+    const pull=FitTrackExerciseMapping.isPull(exercise.name);
+    if((trackDone&&!state.active?.editingWorkoutId||mode==='template'&&(swapped||pull))&&!transfers.has(exercise)){
+      const workout=trackDone?state.active:{templateId:template?.id,name:template?.name,startedAt:nowIso()};
+      const previous=exerciseHistory(exercise,workout,swapped||pull);
       transfers.set(exercise,previous?{...weightTransfer(sets,previous),time:previous.time,other:previous.other}:null);
     }
     const transfer=transfers.get(exercise);
@@ -802,7 +811,7 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
       const old=transfer.source.get(set);
       return `<span class="previous-set">${old?`${esc(old.weight)} × ${esc(old.reps)}`:'—'}</span>`;
     };
-    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}">${setRoleButton(set,i,editable)}${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${help}${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
+    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(FitTrackExerciseMapping.canonicalName(exercise.name))}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}">${setRoleButton(set,i,editable)}${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${help}${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
     const modalEl=overlay.querySelector('.exercise-set-modal');
     modalEl.querySelectorAll('[data-warmup]').forEach(button=>button.onclick=async()=>{
       const set=sets[Number(button.dataset.warmup)];
@@ -932,7 +941,7 @@ function templateEditor(existing=null,{fromProgram=false,onReturn,copy=null}={})
   },true);
 }
 function renderTemplateExerciseRows(m,t){const box=m.querySelector('#tExercises');box.innerHTML=t.exercises.map((e,i)=>compactExerciseRow(e,i,'template')).join('');bindTemplateRows(m,t)}
-function bindTemplateRows(m,t){bindExerciseReorder(m.querySelector('#tExercises'),t.exercises,()=>renderTemplateExerciseRows(m,t));m.querySelectorAll('[data-open-template-exercise]').forEach(button=>button.onclick=()=>{const ex=t.exercises.find(x=>x.id===button.dataset.openTemplateExercise);if(ex)openExerciseSetEditor(t.exercises,ex.id,{mode:'template',onClose:()=>renderTemplateExerciseRows(m,t)})});m.querySelectorAll('[data-remove-te]').forEach(button=>button.onclick=()=>{t.exercises=t.exercises.filter(e=>e.id!==button.dataset.removeTe);normalizeExerciseOrder(t);renderTemplateExerciseRows(m,t)})}
+function bindTemplateRows(m,t){bindExerciseReorder(m.querySelector('#tExercises'),t.exercises,()=>renderTemplateExerciseRows(m,t));m.querySelectorAll('[data-open-template-exercise]').forEach(button=>button.onclick=()=>{const ex=t.exercises.find(x=>x.id===button.dataset.openTemplateExercise);if(ex)openExerciseSetEditor(t.exercises,ex.id,{mode:'template',template:t,onClose:()=>renderTemplateExerciseRows(m,t)})});m.querySelectorAll('[data-remove-te]').forEach(button=>button.onclick=()=>{t.exercises=t.exercises.filter(e=>e.id!==button.dataset.removeTe);normalizeExerciseOrder(t);renderTemplateExerciseRows(m,t)})}
 
 function programStageTemplates(stage){return (stage.templateIds||[]).map(id=>state.templates.find(template=>template.id===id&&!template.deletedAt)).filter(Boolean)}
 
@@ -1069,7 +1078,7 @@ function renderPrograms(){
     if(!t)return;
     const latest=latestTemplateResults(state.workouts,state.templates).get(t.id);
     const review=latest&&compareTemplate(t,latest,latest);
-    const rows=(t.exercises||[]).map(e=>`<div class="list-item"><div><strong>${esc(e.name)}</strong><div class="subtitle">${(e.sets||[]).map(s=>`${esc(s.weight)} × ${esc(s.reps)}`).join(' · ')}</div></div></div>`).join('');
+    const rows=(t.exercises||[]).map(e=>`<div class="list-item"><div><strong>${esc(FitTrackExerciseMapping.canonicalName(e.name))}</strong><div class="subtitle">${(e.sets||[]).map(s=>`${esc(s.weight)} × ${esc(s.reps)}`).join(' · ')}</div></div></div>`).join('');
     modal(`<h2>${esc(t.name)}</h2><div class="subtitle">${esc(program.name)} · ${esc(stage.name)}</div>${rows}
       <div class="stack tu-preview"><button class="btn full" data-edit-plan>Редактировать шаблон</button>
       ${review?.changes.length?'<button class="btn template-soft full" data-review-plan>Обновить по результатам</button>':''}</div>
@@ -1366,7 +1375,7 @@ function programEditor(existing=null){
   draw();
 }
 
-function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Библиотека','');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||x.name.toLowerCase().includes(q))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=()=>customExerciseEditor()}
+function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Библиотека','');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||FitTrackExerciseMapping.searchNames(x.name).includes(stageTemplateName(q)))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=()=>customExerciseEditor()}
 function customExerciseEditor({name='',group='',onCreated}={}){
   const dialog=modal(`<h2>Своё упражнение</h2><div class="stack">
     <div class="field"><label for="ceName">Название</label><input id="ceName" value="${esc(name)}"></div>
@@ -1377,7 +1386,7 @@ function customExerciseEditor({name='',group='',onCreated}={}){
     m.querySelector('[data-modal-action="save"]').onclick=async()=>{
       const name=m.querySelector('#ceName').value.trim();
       if(!name)return alert('Введите название');
-      if(allExercises().some(e=>stageTemplateName(e.name)===stageTemplateName(name)))return alert('Это упражнение уже есть в библиотеке. Выбери его в поиске.');
+      if(allExercises().some(e=>FitTrackExerciseMapping.exerciseKey(e.name)===FitTrackExerciseMapping.exerciseKey(name)))return alert('Это упражнение уже есть в библиотеке. Выбери его в поиске.');
       const ex={id:'custom:'+uid(),name,group:m.querySelector('#ceGroup').value,multiplier:Number(m.querySelector('#ceMult').value),createdAt:nowIso()};
       dialog.inert=true;
       try{
@@ -1416,7 +1425,7 @@ function exercisePicker(onPick,{original=null,exercises=[],live=false}={}){
   activeExercisePicker={id:historyEntry.id,close,closeFromHistory:()=>close(true)};
   history.pushState(historyEntry,'',location.href);
   const recent=new Map(),plans=[];
-  const key=ex=>stageTemplateName(ex.name)+'|'+Number(ex.multiplier||1);
+  const key=ex=>FitTrackExerciseMapping.exerciseKey(ex.name)+'|'+Number(ex.multiplier||1);
   for(const w of state.workouts){
     const time=Date.parse(w.completedAt);
     if(w.deletedAt||!Number.isFinite(time))continue;
@@ -1461,7 +1470,7 @@ function exercisePicker(onPick,{original=null,exercises=[],live=false}={}){
     const terms=stageTemplateName(search.value).split(' ');
     const source=tab==='plan'?plans:tab==='recent'?[...recent.values()].sort((a,b)=>b.time-a.time):allExercises();
     const choices=source.filter(ex=>(!original||!sameChoice(original,ex))&&(!filter.value||filter.value===ex.group)
-      &&terms.every(word=>stageTemplateName(ex.name+' '+(ex.source||'')).includes(word)));
+      &&terms.every(word=>(FitTrackExerciseMapping.searchNames(ex.name)+' '+stageTemplateName(ex.source)).includes(word)));
     if(tab==='all'&&original){
       const rank=ex=>(ex.group===group?2:0)+(recent.has(key(ex))?1:0);
       choices.sort((a,b)=>rank(b)-rank(a));

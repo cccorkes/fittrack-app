@@ -49,6 +49,18 @@
       .replace(/\s+/g,' ');
   }
 
+  // Only these exact pairs were confirmed to represent the same movement.
+  const pullNames=[
+    ['Тяга нижнего блока','Тяга блока к груди сидя'],
+    ['Тяга верхнего блока широким хватом','Тяга верхнего блока к груди']
+  ];
+  const key=name=>String(name??'').trim().toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ');
+  const pulls=new Map(pullNames.flatMap(pair=>pair.map(name=>[key(name),pair])));
+  const isPull=name=>pulls.has(key(name));
+  const canonicalName=name=>pulls.get(key(name))?.[0]??name;
+  const exerciseKey=name=>key(canonicalName(name));
+  const searchNames=name=>(pulls.get(key(name))||[name]).map(key).join(' ');
+
   function buildExerciseIndex(exercises,aliases=DEFAULT_GROUP_ALIASES){
     const index=new Map();
     for(const [name,group] of Object.entries(aliases||{})){
@@ -58,7 +70,10 @@
     for(const exercise of exercises||[]){
       const key=normalizeExerciseName(exercise?.name);
       if(!key||!exercise?.group)continue;
-      if(index.get(key)?.some(item=>item.alias))continue;
+      if(index.get(key)?.some(item=>item.alias)){
+        if(!exercise.builtin||!isPull(exercise.name))continue;
+        index.delete(key);
+      }
       if(!index.has(key))index.set(key,[]);
       index.get(key).push(exercise);
     }
@@ -66,12 +81,13 @@
   }
 
   function resolveExercise(index,name){
-    const candidates=index.get(normalizeExerciseName(name))||[];
+    const candidates=index.get(normalizeExerciseName(canonicalName(name)))||index.get(normalizeExerciseName(name))||[];
     const groups=[...new Set(candidates.map(item=>item.group).filter(Boolean))];
     if(groups.length!==1)return {match:null,ambiguous:groups.length>1,candidates};
     const exact=candidates.find(item=>String(item.name||'').toLocaleLowerCase('ru-RU')===String(name||'').toLocaleLowerCase('ru-RU'));
     return {match:exact||candidates[0],ambiguous:false,candidates};
   }
 
-  return {DEFAULT_GROUP_ALIASES,normalizeExerciseName,buildExerciseIndex,resolveExercise};
+  return {DEFAULT_GROUP_ALIASES,normalizeExerciseName,buildExerciseIndex,resolveExercise,
+    isPull,canonicalName,exerciseKey,searchNames};
 });
