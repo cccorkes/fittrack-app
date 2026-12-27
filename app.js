@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.12.0';
+const APP_VERSION='0.12.1';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -408,7 +408,7 @@ function normalizeTemplateExercises(template){
   normalizeExerciseOrder(template);
 }
 function compactExerciseRow(exercise,index,kind){const isWorkout=kind==='workout',isReadOnly=kind==='history',sets=exercise.sets||[];const completed=sets.filter(s=>s.done!==false).length,hasIncomplete=isReadOnly&&completed<sets.length,allDone=isWorkout&&sets.length&&sets.every(s=>s.done);const openAttr=isWorkout?'data-open-workout-exercise':isReadOnly?'data-open-history-exercise':'data-open-template-exercise';const removeAttr=isWorkout?'data-action="remove-exercise" data-eid':kind==='template'?'data-remove-te':null;const reorderAttr=!isReadOnly?`data-exercise-drag-source="${exercise.id}" title="Удерживайте и перетащите, чтобы изменить порядок"`:'';const progress=isWorkout?`${sets.filter(s=>s.done).length}/${sets.length}`:hasIncomplete?`${completed}/${sets.length}`:'';return `<div class="card compact-exercise-row ${allDone?'done':''} ${hasIncomplete?'incomplete':''}" data-exercise-row="${exercise.id}"><button class="compact-exercise-main" ${openAttr}="${exercise.id}" ${reorderAttr} aria-label="Открыть ${esc(exercise.name)}"><span class="compact-exercise-index">${index+1}</span><span class="compact-exercise-copy"><span class="compact-exercise-name">${esc(exercise.name)}</span><span class="compact-exercise-summary">${esc(exerciseSetsSummary(exercise))}</span></span>${progress?`<span class="compact-exercise-progress">${progress}</span>`:''}</button>${removeAttr?`<button class="icon-btn compact-exercise-remove" ${removeAttr}="${exercise.id}" aria-label="Удалить ${esc(exercise.name)}">×</button>`:''}</div>`}
-function bindExerciseReorder(container,exercises,onCommit){
+function bindExerciseReorder(container,exercises,onCommit,onMove){
   const clear=()=>container.querySelectorAll('.is-reordering,.drop-before,.drop-after').forEach(row=>row.classList.remove('is-reordering','drop-before','drop-after'));
   const refreshIndexes=()=>container.querySelectorAll('.compact-exercise-index').forEach((index,row)=>{index.textContent=row+1});
   const animateReorder=(change,draggedRow)=>{const before=new Map([...container.querySelectorAll('[data-exercise-row]')].map(item=>[item,item.getBoundingClientRect()]));change();const moved=[...container.querySelectorAll('[data-exercise-row]')].filter(item=>item!==draggedRow);moved.forEach(item=>{const previous=before.get(item),current=item.getBoundingClientRect(),offset=previous&&previous.top-current.top;if(offset){item.style.transition='none';item.style.transform=`translate3d(0,${offset}px,0)`}});requestAnimationFrame(()=>moved.forEach(item=>{if(!item.style.transform)return;item.style.transition='transform 190ms cubic-bezier(.2,.82,.2,1)';item.style.transform='';setTimeout(()=>item.style.removeProperty('transition'),200)}));};
@@ -421,14 +421,16 @@ function bindExerciseReorder(container,exercises,onCommit){
     const moveGhost=(x,y)=>{ghostX=x;ghostY=y;if(!ghostFrame)ghostFrame=requestAnimationFrame(paintGhost)};
     const removeGhost=()=>{cancelAnimationFrame(ghostFrame);ghostFrame=0;ghost?.remove();ghost=null};
     const settleGhost=()=>new Promise(resolve=>{if(!ghost||!ghostRect){resolve();return}cancelAnimationFrame(ghostFrame);ghostFrame=0;const target=row.getBoundingClientRect();ghost.style.transition='transform 210ms cubic-bezier(.2,.82,.2,1)';ghost.style.transform=`translate3d(${target.left-ghostRect.left}px,${target.top-ghostRect.top}px,0)`;setTimeout(()=>{removeGhost();resolve()},220)});
-    const findTarget=clientY=>{const rows=[...container.querySelectorAll('[data-exercise-row]')].filter(item=>item!==row),candidate=rows.find(item=>{const rect=item.getBoundingClientRect();return clientY>=rect.top&&clientY<=rect.bottom});if(!candidate)return;const placeAfter=clientY>candidate.getBoundingClientRect().top+candidate.getBoundingClientRect().height/2;if(!moveExercise(exercises,exerciseId,candidate.dataset.exerciseRow,placeAfter))return;animateReorder(()=>candidate[placeAfter?'after':'before'](row),row);refreshIndexes();changed=true;};
+    const findTarget=clientY=>{const rows=[...container.querySelectorAll('[data-exercise-row]')].filter(item=>item!==row),candidate=rows.find(item=>{const rect=item.getBoundingClientRect();return clientY>=rect.top&&clientY<=rect.bottom});if(!candidate)return;const placeAfter=clientY>candidate.getBoundingClientRect().top+candidate.getBoundingClientRect().height/2;if(!moveExercise(exercises,exerciseId,candidate.dataset.exerciseRow,placeAfter))return;animateReorder(()=>candidate[placeAfter?'after':'before'](row),row);refreshIndexes();changed=true;onMove?.();};
     const runAutoScroll=()=>{autoScrollFrame=0;if(!active||!autoScrollVelocity)return;const before=scrollHost.scrollTop;scrollHost.scrollTop+=autoScrollVelocity;if(scrollHost.scrollTop!==before)findTarget(lastDragY);autoScrollFrame=requestAnimationFrame(runAutoScroll)};
     const updateAutoScroll=clientY=>{lastDragY=clientY;const rect=scrollHost===document.scrollingElement?{top:0,bottom:window.innerHeight}:scrollHost.getBoundingClientRect(),edge=76,above=rect.top+edge-clientY,below=clientY-(rect.bottom-edge);autoScrollVelocity=above>0?-Math.max(2,Math.ceil(above/edge*12)):below>0?Math.max(2,Math.ceil(below/edge*12)):0;if(autoScrollVelocity&&!autoScrollFrame)autoScrollFrame=requestAnimationFrame(runAutoScroll)};
     const updateDrag=(clientX,clientY)=>{moveGhost(clientX,clientY);findTarget(clientY);updateAutoScroll(clientY)};
+    const direct=source.classList.contains('pe-grip');
+    if(direct)source.setPointerCapture?.(event.pointerId);
     const begin=()=>{if(finished)return;active=true;source.setPointerCapture?.(event.pointerId);ghostRect=row.getBoundingClientRect();ghost=row.cloneNode(true);ghost.classList.remove('is-reordering');ghost.classList.add('exercise-drag-ghost');ghost.setAttribute('aria-hidden','true');ghost.style.width=`${ghostRect.width}px`;ghost.style.height=`${ghostRect.height}px`;ghost.style.left=`${ghostRect.left}px`;ghost.style.top=`${ghostRect.top}px`;document.body.appendChild(ghost);row.classList.add('is-reordering');navigator.vibrate?.(8)};
-    const holdTimer=setTimeout(begin,180);
+    const holdTimer=direct?null:setTimeout(begin,180);
     const cleanup=()=>{clearTimeout(holdTimer);cancelAnimationFrame(autoScrollFrame);autoScrollFrame=0;autoScrollVelocity=0;source.removeEventListener('pointermove',move);source.removeEventListener('pointerup',end);source.removeEventListener('pointercancel',pointerCancel);source.removeEventListener('lostpointercapture',pointerLost);document.removeEventListener('touchmove',moveTouch);document.removeEventListener('touchend',finishTouch);document.removeEventListener('touchcancel',cancel);document.removeEventListener('visibilitychange',cancelWhenHidden);window.removeEventListener('blur',cancel);source.releasePointerCapture?.(event.pointerId)};
-    const move=moveEvent=>{if(!active&&Math.hypot(moveEvent.clientX-startX,moveEvent.clientY-startY)>8){clearTimeout(holdTimer);return}if(active){moveEvent.preventDefault();updateDrag(moveEvent.clientX,moveEvent.clientY)}};
+    const move=moveEvent=>{if(!active&&Math.hypot(moveEvent.clientX-startX,moveEvent.clientY-startY)>8){clearTimeout(holdTimer);if(!direct)return;begin()}if(active){moveEvent.preventDefault();updateDrag(moveEvent.clientX,moveEvent.clientY)}};
     const moveTouch=touchEvent=>{if(!active)return;const touch=touchEvent.touches[0];if(!touch)return;touchEvent.preventDefault();updateDrag(touch.clientX,touch.clientY)};
     const consumeClick=clickEvent=>{if(suppressClick){clickEvent.preventDefault();clickEvent.stopImmediatePropagation();suppressClick=false}};
     const end=async()=>{if(finished)return;finished=true;cleanup();if(active){suppressClick=true;source.addEventListener('click',consumeClick,{capture:true,once:true})};await settleGhost();clear();if(changed)await onCommit?.()};
@@ -770,34 +772,242 @@ function advanceProgram(programId){
     };
   });
 }
-function prepareProgramForEditor(program){if(!Array.isArray(program.stages)||!program.stages.length)program.stages=programStages(program).map(stage=>({...stage,legacy:undefined}));if(!program.stages.length)program.stages=[{id:uid(),name:'Ступень 1',templateIds:[],targetWorkouts:8,minWeeks:0}];if(!program.activeStageId)program.activeStageId=program.stages[0].id;program.stages=program.stages.map((stage,index)=>({...stage,id:stage.id||uid(),name:String(stage.name||`Ступень ${index+1}`),templateIds:Array.isArray(stage.templateIds)?stage.templateIds:[],targetWorkouts:Math.max(1,Number(stage.targetWorkouts)||8),minWeeks:Math.max(0,Number(stage.minWeeks)||0),startedAt:stage.startedAt?dateInputValue(stage.startedAt):''}));const active=program.stages.find(stage=>stage.id===program.activeStageId);if(active&&!active.startedAt)active.startedAt=dateInputValue()}
-function programEditor(existing=null){const program=existing?structuredClone(existing):{id:uid(),name:'Новая программа',stages:[{id:uid(),name:'Ступень 1',templateIds:[],targetWorkouts:8}],createdAt:nowIso()};prepareProgramForEditor(program);const available=state.templates.filter(template=>!template.deletedAt);modal('',modalEl=>{const draw=()=>{modalEl.innerHTML=`<div class="editor-modal-header" data-editor-close-handle><span class="workout-drag-handle" aria-hidden="true"></span><h2>${existing?'Программа':'Новая программа'}</h2></div><div class="stack"><div class="field"><label>Название</label><input id="pName" value="${esc(program.name)}"></div><div class="subtitle">В каждой ступени выбери шаблоны и число завершённых тренировок для перехода.</div><div id="programStages" class="stack">${program.stages.map((stage,index)=>`<section class="card program-editor-stage"><div class="row between"><strong>Ступень ${index+1}</strong><span class="row"><button class="icon-btn stage-order" data-stage-up="${stage.id}" ${index===0?'disabled':''} aria-label="Выше">↑</button><button class="icon-btn stage-order" data-stage-down="${stage.id}" ${index===program.stages.length-1?'disabled':''} aria-label="Ниже">↓</button>${program.stages.length>1?`<button class="icon-btn stage-order" data-stage-delete="${stage.id}" aria-label="Удалить">×</button>`:''}</span></div><div class="field" style="margin-top:10px"><label>Название ступени</label><input data-stage-name="${stage.id}" value="${esc(stage.name)}"></div><div class="field" style="margin-top:9px"><label>Переход после тренировок</label><input data-stage-target="${stage.id}" type="number" min="1" inputmode="numeric" value="${stage.targetWorkouts}"></div><div class="group-title">Шаблоны ступени</div>${available.length?available.map(template=>`<label class="list-item"><span class="row grow"><span class="template-color" style="height:28px;background:${template.color||COLORS[0]}"></span>${esc(template.name)}</span><input style="width:auto" type="checkbox" data-stage-template="${stage.id}" value="${template.id}" ${stage.templateIds.includes(template.id)?'checked':''}></label>`).join(''):'<div class="notice">Сначала создай шаблоны во вкладке «Шаблоны».</div>'}</section>`).join('')}</div><button class="btn full" data-modal-action="add-stage">+ Добавить ступень</button><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Сохранить</button></div>${existing?'<button class="btn danger full" data-modal-action="delete">Удалить программу</button>':''}</div>`;bindSwipeDownClose(modalEl.querySelector('[data-editor-close-handle]'),closeModal);modalEl.querySelector('#pName').oninput=event=>{program.name=event.target.value};modalEl.querySelectorAll('[data-stage-name]').forEach(input=>input.oninput=event=>{const stage=program.stages.find(item=>item.id===event.target.dataset.stageName);if(stage)stage.name=event.target.value});modalEl.querySelectorAll('[data-stage-target]').forEach(input=>input.oninput=event=>{const stage=program.stages.find(item=>item.id===event.target.dataset.stageTarget);if(stage)stage.targetWorkouts=Math.max(1,Number(event.target.value)||1)});modalEl.querySelectorAll('[data-stage-template]').forEach(input=>input.onchange=event=>{const stage=program.stages.find(item=>item.id===event.target.dataset.stageTemplate);if(!stage)return;stage.templateIds=event.target.checked?[...new Set([...stage.templateIds,event.target.value])]:stage.templateIds.filter(id=>id!==event.target.value)});modalEl.querySelector('[data-modal-action="cancel"]').onclick=closeModal;modalEl.querySelector('[data-modal-action="add-stage"]').onclick=()=>{program.stages.push({id:uid(),name:`Ступень ${program.stages.length+1}`,templateIds:[],targetWorkouts:8});draw()};modalEl.querySelectorAll('[data-stage-up],[data-stage-down]').forEach(button=>button.onclick=()=>{const id=button.dataset.stageUp||button.dataset.stageDown,index=program.stages.findIndex(stage=>stage.id===id),swap=button.dataset.stageUp?index-1:index+1;[program.stages[index],program.stages[swap]]=[program.stages[swap],program.stages[index]];draw()});modalEl.querySelectorAll('[data-stage-delete]').forEach(button=>button.onclick=()=>{const stage=program.stages.find(item=>item.id===button.dataset.stageDelete);if(!stage)return;if(stage.id===program.activeStageId){alert('Нельзя удалить текущую ступень. Измени её настройки или сначала перейди дальше.');return}if(stageWorkoutCount(state.workouts,program.id,stage.id)){alert('Нельзя удалить ступень с уже засчитанными тренировками. История должна остаться целой.');return}program.stages=program.stages.filter(item=>item.id!==stage.id);draw()});modalEl.querySelector('[data-modal-action="save"]').onclick=async()=>{program.name=program.name.trim()||'Программа';program.templateIds=[...new Set(program.stages.flatMap(stage=>stage.templateIds))];program.updatedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');closeModal();render()};modalEl.querySelector('[data-modal-action="delete"]')?.addEventListener('click',async()=>{if(confirm('Удалить программу? История тренировок сохранится.')){program.deletedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');closeModal();render()}})};draw()})}
-
-function programEditor(existing=null){
-  const program=existing?structuredClone(existing):{id:uid(),name:'Новая программа',stages:[{id:uid(),name:'Ступень 1',templateIds:[],targetWorkouts:8,minWeeks:0}],createdAt:nowIso()};
-  prepareProgramForEditor(program);
-  const available=state.templates.filter(template=>!template.deletedAt);
-  modal('',modalEl=>{
-    const draw=()=>{
-      const stageForms=program.stages.map((stage,index)=>`<section class="card program-editor-stage"><div class="row between"><strong>Ступень ${index+1}</strong><span class="row"><button class="icon-btn stage-order" data-stage-up="${stage.id}" ${index===0?'disabled':''} aria-label="Выше">↑</button><button class="icon-btn stage-order" data-stage-down="${stage.id}" ${index===program.stages.length-1?'disabled':''} aria-label="Ниже">↓</button>${program.stages.length>1?`<button class="icon-btn stage-order" data-stage-delete="${stage.id}" aria-label="Удалить">×</button>`:''}</span></div><div class="field" style="margin-top:10px"><label>Название ступени</label><input data-stage-name="${stage.id}" value="${esc(stage.name)}"></div><div class="field" style="margin-top:9px"><label>Переход после тренировок</label><input data-stage-target="${stage.id}" type="number" min="1" inputmode="numeric" value="${stage.targetWorkouts}"></div><div class="field" style="margin-top:9px"><label>Минимальный срок, недель</label><input data-stage-weeks="${stage.id}" type="number" min="0" inputmode="numeric" value="${stage.minWeeks||0}"></div><div class="field" style="margin-top:9px"><label>Дата начала ступени</label><input data-stage-start="${stage.id}" type="date" value="${esc(stage.startedAt||'')}"></div><div class="group-title">Шаблоны ступени</div>${available.length?available.map(template=>`<label class="list-item"><span class="row grow"><span class="template-color" style="height:28px;background:${template.color||COLORS[0]}"></span>${esc(template.name)}</span><input style="width:auto" type="checkbox" data-stage-template="${stage.id}" value="${template.id}" ${stage.templateIds.includes(template.id)?'checked':''}></label>`).join(''):'<div class="notice">Сначала создай шаблоны в «Библиотеке» → «Шаблоны».</div>'}</section>`).join('');
-      modalEl.innerHTML=`<div class="editor-modal-header" data-editor-close-handle><span class="workout-drag-handle" aria-hidden="true"></span><h2>${existing?'Программа':'Новая программа'}</h2></div><div class="stack"><div class="field"><label>Название</label><input id="pName" value="${esc(program.name)}"></div><div class="subtitle">Переход откроется, когда выполнены и число тренировок, и минимальный срок.</div><div class="stack">${stageForms}</div><button class="btn full" data-modal-action="add-stage">+ Добавить ступень</button><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Сохранить</button></div>${existing?'<button class="btn danger full" data-modal-action="delete">Удалить программу</button>':''}</div>`;
-      bindSwipeDownClose(modalEl.querySelector('[data-editor-close-handle]'),closeModal);
-      modalEl.querySelector('#pName').oninput=event=>{program.name=event.target.value};
-      const stageFor=element=>program.stages.find(stage=>stage.id===element.dataset.stageName||stage.id===element.dataset.stageTarget||stage.id===element.dataset.stageWeeks||stage.id===element.dataset.stageStart||stage.id===element.dataset.stageTemplate);
-      modalEl.querySelectorAll('[data-stage-name]').forEach(input=>input.oninput=event=>{const stage=stageFor(event.target);if(stage)stage.name=event.target.value});
-      modalEl.querySelectorAll('[data-stage-target]').forEach(input=>input.oninput=event=>{const stage=stageFor(event.target);if(stage)stage.targetWorkouts=Math.max(1,Number(event.target.value)||1)});
-      modalEl.querySelectorAll('[data-stage-weeks]').forEach(input=>input.oninput=event=>{const stage=stageFor(event.target);if(stage)stage.minWeeks=Math.max(0,Number(event.target.value)||0)});
-      modalEl.querySelectorAll('[data-stage-start]').forEach(input=>input.onchange=event=>{const stage=stageFor(event.target);if(stage)stage.startedAt=event.target.value});
-      modalEl.querySelectorAll('[data-stage-template]').forEach(input=>input.onchange=event=>{const stage=stageFor(event.target);if(!stage)return;stage.templateIds=event.target.checked?[...new Set([...stage.templateIds,event.target.value])]:stage.templateIds.filter(id=>id!==event.target.value)});
-      modalEl.querySelector('[data-modal-action="cancel"]').onclick=closeModal;
-      modalEl.querySelector('[data-modal-action="add-stage"]').onclick=()=>{program.stages.push({id:uid(),name:`Ступень ${program.stages.length+1}`,templateIds:[],targetWorkouts:8,minWeeks:0,startedAt:''});draw()};
-      modalEl.querySelectorAll('[data-stage-up],[data-stage-down]').forEach(button=>button.onclick=()=>{const id=button.dataset.stageUp||button.dataset.stageDown,index=program.stages.findIndex(stage=>stage.id===id),swap=button.dataset.stageUp?index-1:index+1;[program.stages[index],program.stages[swap]]=[program.stages[swap],program.stages[index]];draw()});
-      modalEl.querySelectorAll('[data-stage-delete]').forEach(button=>button.onclick=()=>{const stage=program.stages.find(item=>item.id===button.dataset.stageDelete);if(!stage)return;if(stage.id===program.activeStageId){alert('Нельзя удалить текущую ступень. Измени её настройки или сначала перейди дальше.');return}if(stageWorkoutCount(state.workouts,program.id,stage.id)){alert('Нельзя удалить ступень с уже засчитанными тренировками. История должна остаться целой.');return}program.stages=program.stages.filter(item=>item.id!==stage.id);draw()});
-      modalEl.querySelector('[data-modal-action="save"]').onclick=async()=>{program.name=program.name.trim()||'Программа';program.templateIds=[...new Set(program.stages.flatMap(stage=>stage.templateIds))];program.updatedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');closeModal();render()};
-      modalEl.querySelector('[data-modal-action="delete"]')?.addEventListener('click',async()=>{if(confirm('Удалить программу? История тренировок сохранится.')){program.deletedAt=nowIso();await DB.put('programs',program);state.programs=await DB.getAll('programs');closeModal();render()}});
-    };
-    draw();
+function newProgramStage(number){
+  return {id:uid(),name:`Ступень ${number}`,templateIds:[],targetWorkouts:8,minWeeks:0,startedAt:''};
+}
+function programDraft(existing){
+  const draft=existing?structuredClone(existing):{id:uid(),name:'Новая программа',createdAt:nowIso()};
+  if(!draft.stages?.length)draft.stages=programStages(draft).map(stage=>({...stage,legacy:undefined}));
+  if(!draft.stages.length)draft.stages.push(newProgramStage(1));
+  draft.stages.forEach((stage,i)=>{
+    stage.id=stage.id||uid();
+    stage.name=String(stage.name||`Ступень ${i+1}`);
+    stage.templateIds=Array.isArray(stage.templateIds)?stage.templateIds:[];
+    stage.targetWorkouts=Math.max(1,Number(stage.targetWorkouts)||8);
+    stage.minWeeks=Math.max(0,Number(stage.minWeeks)||0);
   });
+  const active=draft.stages.find(stage=>stage.id===draft.activeStageId)||draft.stages[0];
+  draft.activeStageId=active.id;
+  if(!active.startedAt)active.startedAt=dateInputValue();
+  else if(!/^\d{4}-\d{2}-\d{2}$/.test(active.startedAt))active.startedAt=dateInputValue(active.startedAt)||dateInputValue();
+  return draft;
+}
+function stageEditorStatus(program,stage){
+  const index=program.stages.indexOf(stage);
+  const transition=program.stageTransitions?.find(t=>t.fromStageId===stage.id);
+  if(transition?.early)return 'Досрочный переход';
+  if(program.completedAt||transition||index<program.stages.findIndex(item=>item.id===program.activeStageId))return 'Пройдена';
+  return stage.id===program.activeStageId?'Текущая':'В плане';
+}
+function canChangeStageOrder(program,stage){
+  return !!stage&&stageEditorStatus(program,stage)==='В плане'&&
+    !stageWorkoutCount(state.workouts,program.id,stage.id)&&
+    !(state.active?.programId===program.id&&state.active.programStageId===stage.id);
+}
+function stageStepper(field,label,value,min){
+  return `<div><label for="pe-${field}">${label}</label><div class="pe-stepper">
+    <button data-adjust="-1" aria-label="Уменьшить · ${label}" ${value<=min?'disabled':''}>−</button>
+    <input id="pe-${field}" type="number" inputmode="numeric" min="${min}" step="1" value="${value}" data-limit="${field}">
+    <button data-adjust="1" aria-label="Увеличить · ${label}">+</button></div></div>`;
+}
+function programEditor(existing=null){
+  const program=programDraft(existing),stages=program.stages;
+  let stage=stages.find(item=>item.id===program.activeStageId);
+  const available=state.templates.filter(t=>!t.deletedAt);
+  const templates=new Map(available.map(t=>[t.id,t]));
+  const original=JSON.stringify(program);
+  let saving=false;
+  const overlay=modal('',null,'plan-editor');
+  const panel=overlay.querySelector('.modal');
+  const canLeave=()=>!saving&&(JSON.stringify(program)===original||confirm('Закрыть без сохранения изменений?'));
+  const close=()=>{clearExerciseDragGhosts();overlay.remove()};
+  function cancel(){if(canLeave())close()}
+  overlay.addEventListener('click',event=>{
+    if(event.target===overlay){event.stopImmediatePropagation();cancel()}
+  },true);
+
+  function sheet(title,body,bind){
+    const dialog=modal(`<div class="row between"><strong class="grow">${esc(title)}</strong><button class="icon-btn" data-dismiss aria-label="Закрыть">×</button></div>${body}`,null,'plan-sheet');
+    const box=dialog.querySelector('.modal');
+    const dismiss=()=>{dialog.remove();overlay.inert=false};
+    overlay.inert=true;
+    dialog.addEventListener('click',event=>{if(event.target===dialog)dismiss()});
+    box.querySelector('[data-dismiss]').onclick=dismiss;
+    bind(box,dismiss);
+  }
+  async function persist(deleting=false){
+    if(saving)return;
+    const record=deleting?structuredClone(existing):structuredClone(program);
+    if(deleting)record.deletedAt=nowIso();
+    else{
+      record.name=record.name.trim()||'Программа';
+      record.stages.forEach((item,i)=>{item.name=item.name.trim()||`Ступень ${i+1}`});
+      record.templateIds=[...new Set(record.stages.flatMap(item=>item.templateIds))];
+    }
+    saving=true;
+    panel.inert=true;
+    try{
+      // IndexedDB returns programs in key order. Preserve the implicit pin before a new ID can sort first.
+      const currentPin=pinnedProgram(ongoingPrograms());
+      if(!existing&&currentPin&&currentPin.id!==state.pinnedProgramId){
+        await DB.put('settings',{id:'pinnedProgramId',value:currentPin.id});
+        state.pinnedProgramId=currentPin.id;
+      }
+      await DB.put('programs',record);
+      state.programs=await DB.getAll('programs');
+    }catch{
+      saving=false;panel.inert=false;alert('Не удалось сохранить программу. Попробуй ещё раз.');return;
+    }
+    close();render();
+  }
+  function rename(){
+    sheet('Название программы',`<input id="pName" aria-label="Название программы" value="${esc(program.name)}"><button class="btn primary full" data-rename>Готово</button>`,(box,dismiss)=>{
+      const input=box.querySelector('input');
+      input.focus();input.select();
+      const apply=()=>{program.name=input.value.trim()||program.name;dismiss();draw()};
+      box.querySelector('[data-rename]').onclick=apply;
+      input.onkeydown=e=>{if(e.key==='Enter')apply()};
+    });
+  }
+  function addStage(){
+    if(program.completedAt)return;
+    stage=newProgramStage(stages.length+1);stages.push(stage);draw();
+  }
+  function manage(){
+    const rows=stages.map((item,i)=>{
+      const count=stageProgress(state.workouts,program,item);
+      const status=stageEditorStatus(program,item);
+      const movable=canChangeStageOrder(program,item);
+      return `<div class="pe-manage-row">
+        <button data-select="${i}" class="grow"><strong>${i+1}. ${esc(item.name)}</strong>
+          <small>${status} · ${count.completed} из ${count.target}${item.minWeeks?' · от '+item.minWeeks+' нед.':''}</small></button>
+        ${movable?`<button data-shift="-1" data-pos="${i}" aria-label="Поднять ступень" ${canChangeStageOrder(program,stages[i-1])?'':'disabled'}>↑</button>
+          <button data-shift="1" data-pos="${i}" aria-label="Опустить ступень" ${canChangeStageOrder(program,stages[i+1])?'':'disabled'}>↓</button>
+          <button data-remove-stage="${i}" class="pe-red" aria-label="Удалить ступень">×</button>`:''}</div>`;
+    }).join('');
+    sheet('Все ступени',`<div>${rows}</div>
+      ${program.completedAt?'':'<button class="btn full" data-append>+ Добавить ступень</button>'}
+      ${existing?'<button class="btn full danger" data-modal-action="delete">Удалить программу</button>':''}`,(box,dismiss)=>{
+      box.querySelectorAll('[data-select]').forEach(b=>b.onclick=()=>{stage=stages[+b.dataset.select];dismiss();draw()});
+      box.querySelectorAll('[data-shift]').forEach(b=>b.onclick=()=>{
+        const i=+b.dataset.pos,j=i+Number(b.dataset.shift);
+        if(!canChangeStageOrder(program,stages[i])||!canChangeStageOrder(program,stages[j]))return;
+        [stages[i],stages[j]]=[stages[j],stages[i]];
+        const offset=box.scrollTop;dismiss();draw();manage();document.querySelector('.plan-sheet .modal').scrollTop=offset;
+      });
+      box.querySelectorAll('[data-remove-stage]').forEach(b=>b.onclick=()=>{
+        const i=+b.dataset.removeStage,item=stages[i];
+        if(!canChangeStageOrder(program,item)||!confirm(`Убрать ступень «${item.name}»? Шаблоны сохранятся.`))return;
+        stages.splice(i,1);
+        if(item===stage)stage=stages[i-1];
+        dismiss();draw();manage();
+      });
+      box.querySelector('[data-append]')?.addEventListener('click',()=>{dismiss();addStage()});
+      box.querySelector('[data-modal-action="delete"]')?.addEventListener('click',()=>{
+        if(confirm('Удалить программу? История тренировок сохранится.')){dismiss();persist(true)}
+      });
+    });
+  }
+  function pickTemplate(){
+    const choices=available.filter(t=>!stage.templateIds.includes(t.id));
+    const rows=choices.map((t,i)=>`<button class="pe-pick" data-pick="${i}"><span class="template-color" style="background:${t.color||COLORS[0]}"></span><span class="grow">${esc(t.name)}</span>＋</button>`).join('');
+    sheet('Добавить шаблон',rows||'<div class="subtitle">Создай шаблон в «Библиотеке» → «Шаблоны».</div>',(box,dismiss)=>{
+      box.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{
+        stage.templateIds.push(choices[+b.dataset.pick].id);
+        dismiss();draw();const list=panel.querySelector('.pe-scroll');list.scrollTop=list.scrollHeight;
+      });
+    });
+  }
+  function templateOptions(index){
+    const ids=stage.templateIds;
+    sheet(templates.get(ids[index])?.name||'Недоступный шаблон',`<div>
+      <button class="pe-pick" data-move="-1" ${index===0?'disabled':''}>↑ Выше</button>
+      <button class="pe-pick" data-move="1" ${index===ids.length-1?'disabled':''}>↓ Ниже</button>
+      <button class="pe-pick pe-red" data-unlink>− Убрать из ступени</button></div>`,(box,dismiss)=>{
+      box.querySelectorAll('[data-move]').forEach(b=>b.onclick=()=>{
+        const target=index+Number(b.dataset.move);
+        [ids[index],ids[target]]=[ids[target],ids[index]];
+        dismiss();draw(true);
+      });
+      box.querySelector('[data-unlink]').onclick=()=>{ids.splice(index,1);dismiss();draw(true)};
+    });
+  }
+  function draw(keepScroll=false){
+    const offset=keepScroll?panel.querySelector('.pe-scroll')?.scrollTop||0:0;
+    const index=stages.indexOf(stage),start=Math.max(0,Math.min(index-1,stages.length-3));
+    const status=stageEditorStatus(program,stage),active=status==='Текущая';
+    const count=stageWorkoutCount(state.workouts,program.id,stage.id);
+    const tabs=stages.slice(start,start+3).map((item,i)=>`<button data-select="${start+i}" aria-pressed="${item===stage}"><small>Ступень ${start+i+1}</small><strong>${esc(item.name)}</strong></button>`).join('');
+    const ordered=programStageTemplates(stage),first=ordered[0];
+    const next=active?recommendedStageTemplate(state.workouts,program,stage,ordered):null;
+    const entries=stage.templateIds.map((templateId,i)=>({id:String(i),templateId}));
+    const rows=entries.map(({templateId,id})=>{
+      const t=templates.get(templateId),name=t?.name||'Недоступный шаблон';
+      const note=t&&t===next?'Следующая':t&&status==='В плане'&&t===first?'Первая':'';
+      return `<div class="pe-template" data-exercise-row="${id}">
+        <button data-exercise-drag-source="${id}" class="pe-grip" aria-label="Переместить · ${esc(name)}">⠿</button>
+        <span class="template-color" style="background:${t?.color||COLORS[0]}"></span>
+        <div class="grow"><strong>${esc(name)}</strong>${note?`<small>${note}</small>`:''}</div>
+        <button data-options="${id}" aria-label="Действия · ${esc(name)}">⋯</button></div>`;
+    }).join('');
+    const canAdd=!program.completedAt;
+    panel.innerHTML=`<div class="pe-header" data-editor-close-handle><span class="workout-drag-handle"></span>
+      <div class="row between"><button data-program-name class="grow"><span class="grow"><small>${existing?'Редактор программы':'Создание программы'}</small><strong>${esc(program.name)} <span aria-hidden="true">✎</span></strong></span></button>
+      <button class="icon-btn" data-modal-action="cancel" aria-label="Закрыть редактор">×</button></div></div>
+      <div class="pe-scroll">
+        <div class="row between"><strong>Ступени</strong><button class="plan-link" data-manage>⇅ Управлять</button></div>
+        <div class="pe-tabs">${tabs}</div>
+        <div class="pe-field"><div class="row between"><label for="pe-name">Название ступени</label><small class="${active?'pe-active':''}">${status}</small></div>
+        <input id="pe-name" value="${esc(stage.name)}" placeholder="Ступень ${index+1}"></div>
+        <div class="pe-limits">${stageStepper('targetWorkouts','Тренировок',stage.targetWorkouts,1)}${stageStepper('minWeeks','Минимум недель',stage.minWeeks,0)}</div>
+        <div class="pe-start" ${active?'':'hidden'}><label for="pe-date">Дата начала</label><input id="pe-date" type="date" value="${esc(stage.startedAt||'')}"></div>
+        <div class="row between pe-order"><strong>Порядок тренировок</strong><small>Выполнено · ${count} из <span data-target>${stage.targetWorkouts}</span></small></div>
+        <div class="pe-list"><div data-templates>${rows}</div>
+          ${available.length&&available.every(t=>stage.templateIds.includes(t.id))?'':'<button class="pe-add" data-pick-template>＋ Добавить шаблон</button>'}</div>
+      </div>
+      <div class="pe-footer">${canAdd?'<button class="btn" data-modal-action="add-stage">＋ Ступень</button>':''}<button class="btn primary" data-modal-action="save">Сохранить</button></div>`;
+    const one=selector=>panel.querySelector(selector);
+    bindSwipeDownClose(one('.pe-header'),close,{canClose:canLeave});
+    one('[data-program-name]').onclick=rename;
+    one('[data-manage]').onclick=manage;
+    one('[data-modal-action="cancel"]').onclick=cancel;
+    one('[data-modal-action="save"]').onclick=()=>persist();
+    one('[data-modal-action="add-stage"]')?.addEventListener('click',addStage);
+    one('[data-pick-template]')?.addEventListener('click',pickTemplate);
+    panel.querySelectorAll('[data-select]').forEach(b=>b.onclick=()=>{stage=stages[+b.dataset.select];draw()});
+    one('#pe-name').oninput=e=>{
+      stage.name=e.target.value;
+      one('[aria-pressed=true] strong').textContent=stage.name||`Ступень ${index+1}`;
+    };
+    one('#pe-date').onchange=e=>{
+      stage.startedAt=e.target.value||dateInputValue();
+      e.target.value=stage.startedAt;
+    };
+    panel.querySelectorAll('[data-limit]').forEach(input=>{
+      const key=input.dataset.limit,min=+input.min,stepper=input.parentElement;
+      const update=value=>{
+        if(!Number.isSafeInteger(value))return;
+        stage[key]=Math.max(min,value);
+        stepper.querySelector('[data-adjust="-1"]').disabled=stage[key]===min;
+        one('[data-target]').textContent=stage.targetWorkouts;
+      };
+      input.oninput=()=>update(input.valueAsNumber);
+      input.onblur=()=>{input.value=stage[key]};
+      stepper.querySelectorAll('[data-adjust]').forEach(b=>b.onclick=()=>{
+        update(stage[key]+Number(b.dataset.adjust));input.value=stage[key];
+      });
+    });
+    const container=one('[data-templates]'),selected=stage;
+    panel.querySelectorAll('[data-options],.pe-grip').forEach(b=>b.onclick=()=>{
+      const id=b.closest('[data-exercise-row]').dataset.exerciseRow;
+      templateOptions(entries.findIndex(item=>item.id===id));
+    });
+    bindExerciseReorder(container,entries,()=>{
+      if(container.isConnected)draw(true);
+    },()=>{selected.templateIds=entries.map(item=>item.templateId)});
+    one('.pe-scroll').scrollTop=offset;
+  }
+  draw();
 }
 
 function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Библиотека','');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||x.name.toLowerCase().includes(q))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=customExerciseEditor}
