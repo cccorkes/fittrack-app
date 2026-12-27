@@ -29,10 +29,12 @@ function showBackupStatus(){
 }
 
 async function startBackups(){
-  const [config,revision,patch]=await Promise.all([
-    DB.get('settings','githubBackup'), DB.get('settings','backupRevision'),DB.get('settings',stagePatchKey)
+  const [config,revision,patch,weights]=await Promise.all([
+    DB.get('settings','githubBackup'), DB.get('settings','backupRevision'),DB.get('settings',stagePatchKey),
+    DB.get('settings',weightPatchKey)
   ]);
   stagePatchStatus=patch?.value.status;
+  weightPatchStatus=weights?.value.status;
   backupConnection=config?.value;
   pendingBackup=!!backupConnection&&(!backupConnection.sha||backupConnection.revision!==revision?.value);
   if(stagePatchStatus==='applied'&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&backupConnection.sha){
@@ -108,13 +110,16 @@ async function alignWorkingWeights(reverse){
   }
 }
 
-// Only this immutable, reviewed blob from the owner's private repository is eligible.
+// Only reviewed, immutable blobs from the owner's private repository are eligible.
 const stagePatchBlob='b7c0482029c32ef1a692a9d8914ea607d97c92d1';
 const stagePatchKey='stageTemplateImportV1';
-let stagePatchStatus='',checkingStagePatch=false,stagePatchRetry;
+const weightPatchBlob='73233b66659a3c33beed03aacc3c31deedd59a27';
+const weightPatchKey='stageWeights:'+weightPatchBlob;
+let stagePatchStatus='',weightPatchStatus='',checkingStagePatch=false,stagePatchRetry;
 
 function stagePatchPending(){
-  return !stagePatchStatus&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&
+  const pending=!stagePatchStatus||(stagePatchStatus==='applied'&&!weightPatchStatus);
+  return pending&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&
     !!backupConnection.sha&&!!backupConnection.repoId;
 }
 
@@ -124,19 +129,53 @@ function sameStageData(a,b){
   return JSON.stringify(a,ordered)===JSON.stringify(b,ordered);
 }
 
-function stagePatchMatches(patch,programs,current){
-  const ids=patch.before.map(t=>t.id);
-  if(ids.length!==4||new Set(ids).size!==4||!sameStageData(ids,patch.after.map(t=>t.id)))return false;
+function stageReferencesMatch(patch,programs,ids){
+  if(ids.length!==4||new Set(ids).size!==4)return false;
   const plans=programs.filter(p=>!p.deletedAt);
   const program=plans.find(p=>p.id===patch.programId);
   const stage=program?.stages?.find(s=>s.id===patch.stageId);
   if(!stage||!sameStageData(stage.templateIds,ids))return false;
   if(plans.some(p=>programStages(p).some(s=>
     (p.id!==program.id||s.id!==stage.id)&&s.templateIds.some(id=>ids.includes(id)))))return false;
-  return patch.before.every(t=>!t.deletedAt&&sameStageData(t,current.find(row=>row.id===t.id)));
+  return true;
 }
 
-function changeStageTemplates(patch,connection){
+function stagePatchMatches(patch,programs,current){
+  const ids=patch.before.map(t=>t.id);
+  return stageReferencesMatch(patch,programs,ids)&&sameStageData(ids,patch.after.map(t=>t.id))&&
+    patch.before.every(t=>!t.deletedAt&&sameStageData(t,current.find(row=>row.id===t.id)));
+}
+
+// Work on the transaction's fresh copies. A conflicting prescription skips
+// that exercise only. Never copy a workout's repetitions or warm-up values.
+function stageWeightChanges(patch,programs,rows){
+  const updated=new Set(),before=[];
+  if(!stageReferencesMatch(patch,programs,patch.templateIds))return {status:'conflict',updated:[],before};
+  let skipped=false;
+  for(const edit of patch.edits){
+    const template=rows.find(t=>t.id===edit.templateId&&!t.deletedAt);
+    const matches=template?.exercises.filter(e=>e.id===edit.exerciseId&&e.name===edit.name);
+    const sets=matches?.length===1?matches[0].sets.filter(s=>!s.warmup):[];
+    if(!patch.templateIds.includes(edit.templateId)||sets.length!==edit.sets.length||!sets.every((s,i)=>{
+      const {id,reps,weight,next}=edit.sets[i];
+      return s.id===id&&s.reps===reps&&(next===undefined||
+        (Number.isFinite(next)&&next>0&&(s.weight===weight||s.weight===next)));
+    })){
+      skipped=true;
+      continue;
+    }
+    sets.forEach((s,i)=>{
+      const {next}=edit.sets[i];
+      if(next===undefined||next===s.weight)return;
+      before.push({templateId:template.id,exerciseId:edit.exerciseId,id:s.id,weight:s.weight});
+      s.weight=next;
+      updated.add(template);
+    });
+  }
+  return {status:skipped?'conflict':'applied',updated:[...updated],before};
+}
+
+function changeStageTemplates(patch,connection,weightsOnly=false){
   const undo=!patch;
   const tx=DB.db.transaction(['templates','programs','settings'],'readwrite');
   const settings=tx.objectStore('settings'),templates=tx.objectStore('templates');
@@ -145,10 +184,28 @@ function changeStageTemplates(patch,connection){
     tx.onabort=()=>reject(tx.error||new Error('Шаблоны не изменены.'));
     tx.oncomplete=()=>resolve(result);
     const marker=settings.get(stagePatchKey),config=settings.get('githubBackup');
+    const weights=weightsOnly?settings.get(weightPatchKey):null;
     const active=settings.get('activeWorkout'),programs=tx.objectStore('programs').getAll();
     const rows=templates.getAll();
     rows.onsuccess=()=>{
       const saved=marker.result?.value;
+      if(weightsOnly){
+        if(saved?.status!=='applied')return;
+        if(weights.result){
+          result={weightStatus:weights.result.value.status,updated:rows.result.filter(t=>patch.templateIds.includes(t.id))};
+          return;
+        }
+        const owner=config.result?.value;
+        if(!owner?.sha||!connection?.repoId||owner.repoId!==connection.repoId||owner.owner?.toLowerCase()!=='cccorkes')return;
+        if(document.querySelector('.modal-backdrop')||patch.edits.some(e=>e.templateId===active.result?.value?.templateId))return;
+        const {status,updated,before}=stageWeightChanges(patch,programs.result,rows.result);
+        const updatedAt=nowIso();
+        for(const row of updated){row.updatedAt=updatedAt;templates.put(row)}
+        settings.put({id:weightPatchKey,value:{status,before}});
+        if(updated.length)markBackupChange(tx);
+        result={weightStatus:status,updated};
+        return;
+      }
       if(undo&&saved?.status!=='applied')return;
       if(!undo&&saved){
         result={status:saved.status};
@@ -178,7 +235,8 @@ function changeStageTemplates(patch,connection){
 }
 
 function showStagePatch(result){
-  stagePatchStatus=result.status;
+  if(result.weightStatus)weightPatchStatus=result.weightStatus;
+  else stagePatchStatus=result.status;
   if(result.updated){
     state.templates=state.templates.map(t=>result.updated.find(row=>row.id===t.id)||t);
     refreshUnresolvedExerciseGroups();
@@ -194,9 +252,10 @@ async function checkStagePatch(){
   clearTimeout(stagePatchRetry);
   try{
     const repo=await privateRepository(connection);
-    const patch=await githubRequest(connection.token,repo+'/git/blobs/'+stagePatchBlob,null,true);
+    const weightsOnly=stagePatchStatus==='applied';
+    const patch=await githubRequest(connection.token,repo+'/git/blobs/'+(weightsOnly?weightPatchBlob:stagePatchBlob),null,true);
     if(backupConnection?.repoId!==connection.repoId)return;
-    const result=await changeStageTemplates(patch,connection);
+    const result=await changeStageTemplates(patch,connection,weightsOnly);
     if(result)showStagePatch(result);
   }catch{
     // Keep the phone usable offline and retry without interfering with automatic backups.
@@ -207,6 +266,11 @@ async function checkStagePatch(){
 }
 
 function stagePatchText(){
+  if(stagePatchStatus==='applied'){
+    if(stagePatchPending())return 'Ожидается обновление рабочих весов третьей ступени.';
+    if(weightPatchStatus==='applied')return 'Рабочие веса в днях 3.1–3.3 обновлены.';
+    if(weightPatchStatus==='conflict')return 'Часть весов не обновлена. Проверь дни 3.1–3.3. Изменения на телефоне сохранены.';
+  }
   if(stagePatchPending())return 'Ожидается обновление третьей ступени. При подключении к сети FitTrack повторит проверку автоматически.';
   if(stagePatchStatus==='applied')return 'Третья ступень обновлена. Заменены 4 шаблона.';
   if(stagePatchStatus==='conflict')return 'Шаблоны третьей ступени отличаются от исходных. Сохранены данные телефона.';
