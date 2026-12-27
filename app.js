@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.15.4';
+const APP_VERSION='0.15.5';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -18,7 +18,7 @@ const THEMES={
 };
 const GROUPS=['Грудь','Спина','Ноги','Плечи','Бицепс','Трицепс','Ягодицы','Пресс','Икры','Предплечья','Трапеции','Задняя поверхность бедра','Квадрицепс','Кардио'];
 const EXERCISES=[];
-const addEx=(group,names,m=1)=>names.forEach(name=>EXERCISES.push({id:'builtin:'+slug(name),name,group,multiplier:m,builtin:true}));
+const addEx=(group,names,m=1,options={})=>names.forEach(name=>EXERCISES.push({id:'builtin:'+slug(name),name,group,multiplier:m,builtin:true,...options}));
 function slug(s){return s.toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/gi,'-').replace(/^-|-$/g,'')}
 addEx('Грудь',['Жим штанги лёжа','Жим штанги лёжа узким хватом','Жим штанги на наклонной скамье','Жим штанги на скамье с отрицательным наклоном','Жим в тренажёре сидя','Жим в Смите лёжа','Жим в Смите на наклонной скамье','Отжимания от пола','Отжимания на брусьях с акцентом на грудь','Сведение рук в тренажёре','Сведение рук в кроссовере стоя','Сведение рук в кроссовере снизу','Сведение рук в кроссовере сверху','Пуловер со штангой','Пуловер в блоке']);
 addEx('Грудь',['Жим гантелей лёжа','Жим гантелей на наклонной скамье','Жим гантелей на скамье с отрицательным наклоном','Разведение гантелей лёжа','Разведение гантелей на наклонной скамье','Жим гантелей нейтральным хватом'],2);
@@ -54,6 +54,8 @@ const variants=[
 const unilateral=[
  ['Грудь','Жим гантели лёжа одной рукой'],['Грудь','Жим гантели на наклонной скамье одной рукой'],['Спина','Тяга верхнего блока одной рукой стоя'],['Спина','Тяга нижнего блока одной рукой сидя'],['Ноги','Жим ногами одной ногой низко'],['Ноги','Жим ногами одной ногой высоко'],['Плечи','Жим гантели одной рукой сидя'],['Плечи','Мах гантелью в сторону одной рукой'],['Бицепс','Молотковое сгибание одной рукой'],['Трицепс','Кикбэк одной рукой'],['Икры','Подъём на носок одной ногой с весом'],['Ягодицы','Ягодичный мост одной ногой с весом']
 ]; unilateral.forEach(([g,n])=>addEx(g,[n]));
+addEx('Ноги',['Удержание платформы одной ногой'],1,{holdSets:2});
+addEx('Грудь',['Удержание штанги лёжа'],1,{holdSets:1});
 
 const DB={db:null,async open(){return new Promise((resolve,reject)=>{const r=indexedDB.open('fittrack-db',1);r.onupgradeneeded=()=>{const d=r.result;['workouts','templates','programs','customExercises','settings'].forEach(s=>{if(!d.objectStoreNames.contains(s))d.createObjectStore(s,{keyPath:'id'})})};r.onsuccess=()=>{this.db=r.result;resolve()};r.onerror=()=>reject(r.error)})},store(name,mode='readonly'){return this.db.transaction(name,mode).objectStore(name)},getAll(name){return req(this.store(name).getAll())},get(name,id){return req(this.store(name).get(id))},
   put(name,obj){
@@ -690,6 +692,7 @@ function sameChoice(row,choice){
 }
 
 function exerciseFromChoice(choice,planned,template){
+  if(choice.holdSets&&!choice.plan?.length)planned=Array.from({length:choice.holdSets},()=>({reps:0}));
   const sets=planned.map(s=>({id:uid(),...(s.warmup===true?{warmup:true}:{}),weight:s.weight??'',reps:s.reps??'',...(!template?{done:false}:{})}));
   return {id:uid(),exerciseId:choice.id,name:choice.name,group:choice.group,multiplier:choice.multiplier||1,...(repGoal(choice)?{repRange:{...choice.repRange}}:{}),sets};
 }
