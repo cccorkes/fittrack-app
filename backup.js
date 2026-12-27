@@ -116,7 +116,8 @@ const stagePatchKey='stageTemplateImportV1';
 const weightPatchBlobs=[
   '73233b66659a3c33beed03aacc3c31deedd59a27',
   '49dc8b3f74b1ee4fb155520b5ccc6fcbdf0617fc',
-  '3b735449b794bce26c74f14cf5a2ef6177e175d0'
+  '3b735449b794bce26c74f14cf5a2ef6177e175d0',
+  '0b0864e35ea174bf50170bd078b1747764c17e6c'
 ];
 const weightPatchKey=blob=>'stageWeights:'+blob;
 const weightPatchStatuses=new Map();
@@ -153,7 +154,7 @@ function stagePatchMatches(patch,programs,current){
 }
 
 // Work on the transaction's fresh copies. A conflicting prescription skips
-// the affected set role. Only explicit warm-up edits may touch a warm-up.
+// the affected role. A variant change requires the entire exercise to match.
 function stageWeightChanges(patch,programs,rows){
   const updated=new Set(),before=[];
   if(!stageReferencesMatch(patch,programs,patch.templateIds))return {status:'conflict',updated:[],before};
@@ -161,20 +162,38 @@ function stageWeightChanges(patch,programs,rows){
   for(const edit of patch.edits){
     const template=rows.find(t=>t.id===edit.templateId&&!t.deletedAt);
     const matches=template?.exercises.filter(e=>e.id===edit.exerciseId&&e.name===edit.name);
-    const sets=matches?.length===1?matches[0].sets.filter(s=>(s.warmup===true)===(edit.warmup===true)):[];
+    const row=matches?.length===1?matches[0]:null;
+    const variant=edit.variantId&&EXERCISES.find(e=>e.id===edit.variantId);
+    if(edit.variantId&&(!variant||!row||row.exerciseId!==edit.originalId||
+        row.group!==variant.group||row.multiplier!==variant.multiplier||
+        template.exercises.some(e=>e!==row&&sameChoice(e,variant)))){
+      skipped=true;
+      continue;
+    }
+    const sets=variant?row.sets:(row?.sets||[]).filter(s=>(s.warmup===true)===(edit.warmup===true));
     if(!patch.templateIds.includes(edit.templateId)||sets.length!==edit.sets.length||!sets.every((s,i)=>{
-      const {id,reps,weight,next}=edit.sets[i];
-      return s.id===id&&s.reps===reps&&(next===undefined||
+      if(variant&&(s.warmup===true)!==edit.sets[i].warmup)return false;
+      const {id,reps,weight,next,nextReps}=edit.sets[i];
+      const validReps=nextReps===undefined?s.reps===reps:
+        s.warmup===true&&Number.isInteger(nextReps)&&nextReps>0&&(s.reps===reps||s.reps===nextReps);
+      return s.id===id&&validReps&&(next===undefined||
         (Number.isFinite(next)&&next>0&&(s.weight===weight||s.weight===next)));
     })){
       skipped=true;
       continue;
     }
+    if(variant){
+      before.push({templateId:template.id,exerciseId:row.id,originalId:row.exerciseId,name:row.name});
+      row.name=variant.name;
+      row.exerciseId=variant.id;
+      updated.add(template);
+    }
     sets.forEach((s,i)=>{
-      const {next}=edit.sets[i];
-      if(next===undefined||next===s.weight)return;
-      before.push({templateId:template.id,exerciseId:edit.exerciseId,id:s.id,weight:s.weight});
+      const {next=s.weight,nextReps=s.reps}=edit.sets[i];
+      if(next===s.weight&&nextReps===s.reps)return;
+      before.push({templateId:template.id,exerciseId:edit.exerciseId,id:s.id,weight:s.weight,reps:s.reps});
       s.weight=next;
+      s.reps=nextReps;
       updated.add(template);
     });
   }
@@ -276,9 +295,9 @@ async function checkStagePatch(){
 
 function stagePatchText(){
   if(stagePatchStatus==='applied'){
-    if(stagePatchPending())return 'Ожидается обновление весов третьей ступени.';
-    if([...weightPatchStatuses.values()].includes('conflict'))return 'Часть весов не обновлена. Проверь дни 3.1–3.4. Изменения на телефоне сохранены.';
-    if(!pendingWeightPatches().length)return 'Веса в днях 3.1–3.4 обновлены.';
+    if(stagePatchPending())return 'Ожидается обновление шаблонов третьей ступени.';
+    if([...weightPatchStatuses.values()].includes('conflict'))return 'Часть изменений пропущена. Проверь дни 3.1–3.4. Изменения на телефоне сохранены.';
+    if(!pendingWeightPatches().length)return 'Шаблоны дней 3.1–3.4 обновлены.';
   }
   if(stagePatchPending())return 'Ожидается обновление третьей ступени. При подключении к сети FitTrack повторит проверку автоматически.';
   if(stagePatchStatus==='applied')return 'Третья ступень обновлена. Заменены 4 шаблона.';
