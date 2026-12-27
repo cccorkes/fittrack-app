@@ -35,6 +35,10 @@ async function startBackups(){
   stagePatchStatus=patch?.value.status;
   backupConnection=config?.value;
   pendingBackup=!!backupConnection&&(!backupConnection.sha||backupConnection.revision!==revision?.value);
+  if(stagePatchStatus==='applied'&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&backupConnection.sha){
+    try{await alignWorkingWeights(patch.value.reverse)}
+    catch{warmupNotices.push('Не удалось проверить веса в шаблоне. Повторю при следующем запуске.')}
+  }
   window.addEventListener('online',()=>scheduleBackup(0));
   document.addEventListener('visibilitychange',()=>scheduleBackup(0));
   scheduleBackup(0);
@@ -42,6 +46,65 @@ async function startBackups(){
     window.addEventListener('online',checkStagePatch);
     document.addEventListener('visibilitychange',checkStagePatch);
     checkStagePatch();
+  }
+}
+
+// One approved follow-up to the private import. Pin the exact source sets
+// without publishing personal IDs, weights or a copy of the owner's plan.
+const weightEditKey='stageWorkingWeightsV1';
+function workingWeightTarget(reverse,programs,templates){
+  const id=reverse?.before?.[0]?.id;
+  if(!id)return null;
+  const plans=programs.filter(p=>!p.deletedAt);
+  const links=plans.flatMap(p=>programStages(p).filter(s=>s.templateIds.includes(id)).map(s=>({program:p.id,stage:s})));
+  if(links.length!==1||links[0].program!==reverse.programId||links[0].stage.id!==reverse.stageId||links[0].stage.templateIds[0]!==id)return null;
+  const template=templates.find(t=>t.id===id&&!t.deletedAt);
+  const rows=template?.exercises.filter(e=>FitTrackExerciseMapping.canonicalName(e.name)==='Жим гантелей на наклонной скамье');
+  if(rows?.length!==1)return null;
+  const row=rows[0],sets=row.sets.filter(s=>!s.warmup);
+  if(sets.length!==4||!Number(sets[0].weight)||sets[1].weight!==sets[0].weight)return null;
+  const signature=JSON.stringify([reverse.programId,reverse.stageId,id,row.id,row.name,
+    row.sets.map(s=>[s.id,s.warmup===true,s.weight,s.reps])]);
+  return {template,sets,signature};
+}
+
+async function alignWorkingWeights(reverse){
+  if(await DB.get('settings',weightEditKey))return;
+  const expected=workingWeightTarget(reverse,state.programs,state.templates);
+  if(!expected)return;
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(expected.signature));
+  const hex=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+  if(hex!=='a9973d88b0b8ef22701b76f3d955c6bc2a938cfdf9f8f28cd92aae4e2c9ede98')return;
+
+  // Re-read in one transaction after hashing. Preserve independent edits to other rows.
+  const tx=DB.db.transaction(['settings','programs','templates'],'readwrite');
+  const settings=tx.objectStore('settings'),templates=tx.objectStore('templates');
+  const done=settings.get(weightEditKey),marker=settings.get(stagePatchKey);
+  const active=settings.get('activeWorkout'),config=settings.get('githubBackup');
+  const programs=tx.objectStore('programs').getAll(),row=templates.get(expected.template.id);
+  let updated;
+  await new Promise((resolve,reject)=>{
+    tx.onabort=()=>reject(tx.error);
+    tx.oncomplete=resolve;
+    row.onsuccess=()=>{
+      const saved=marker.result?.value,connection=config.result?.value;
+      if(done.result||saved?.status!=='applied'||!row.result||active.result?.value?.templateId===row.result.id)return;
+      if(!connection?.sha||!connection.repoId||connection.repoId!==backupConnection?.repoId)return;
+      const target=workingWeightTarget(saved.reverse,programs.result,[row.result]);
+      if(target?.signature!==expected.signature)return;
+      const [first,,third,fourth]=target.sets;
+      const before=[third,fourth].map(s=>({id:s.id,weight:s.weight}));
+      third.weight=fourth.weight=first.weight;
+      updated=target.template;
+      updated.updatedAt=nowIso();
+      templates.put(updated);
+      settings.put({id:weightEditKey,value:{templateId:updated.id,before}});
+      markBackupChange(tx);
+    };
+  });
+  if(updated){
+    state.templates=state.templates.map(t=>t.id===updated.id?updated:t);
+    warmupNotices.push('День 3.1 · Обновлены рабочие веса в жиме гантелей на наклонной скамье.');
   }
 }
 
