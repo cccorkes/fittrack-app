@@ -29,14 +29,135 @@ function showBackupStatus(){
 }
 
 async function startBackups(){
-  const [config,revision]=await Promise.all([
-    DB.get('settings','githubBackup'), DB.get('settings','backupRevision')
+  const [config,revision,patch]=await Promise.all([
+    DB.get('settings','githubBackup'), DB.get('settings','backupRevision'),DB.get('settings',stagePatchKey)
   ]);
+  stagePatchStatus=patch?.value.status;
   backupConnection=config?.value;
   pendingBackup=!!backupConnection&&(!backupConnection.sha||backupConnection.revision!==revision?.value);
   window.addEventListener('online',()=>scheduleBackup(0));
   document.addEventListener('visibilitychange',()=>scheduleBackup(0));
   scheduleBackup(0);
+  if(stagePatchPending()){
+    window.addEventListener('online',checkStagePatch);
+    document.addEventListener('visibilitychange',checkStagePatch);
+    checkStagePatch();
+  }
+}
+
+// Only this immutable, reviewed blob from the owner's private repository is eligible.
+const stagePatchBlob='b7c0482029c32ef1a692a9d8914ea607d97c92d1';
+const stagePatchKey='stageTemplateImportV1';
+let stagePatchStatus='',checkingStagePatch=false,stagePatchRetry;
+
+function stagePatchPending(){
+  return !stagePatchStatus&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&
+    !!backupConnection.sha&&!!backupConnection.repoId;
+}
+
+function sameStageData(a,b){
+  const ordered=(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
+    ?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v;
+  return JSON.stringify(a,ordered)===JSON.stringify(b,ordered);
+}
+
+function stagePatchMatches(patch,programs,current){
+  const ids=patch.before.map(t=>t.id);
+  if(ids.length!==4||new Set(ids).size!==4||!sameStageData(ids,patch.after.map(t=>t.id)))return false;
+  const plans=programs.filter(p=>!p.deletedAt);
+  const program=plans.find(p=>p.id===patch.programId);
+  const stage=program?.stages?.find(s=>s.id===patch.stageId);
+  if(!stage||!sameStageData(stage.templateIds,ids))return false;
+  if(plans.some(p=>programStages(p).some(s=>
+    (p.id!==program.id||s.id!==stage.id)&&s.templateIds.some(id=>ids.includes(id)))))return false;
+  return patch.before.every(t=>!t.deletedAt&&sameStageData(t,current.find(row=>row.id===t.id)));
+}
+
+function changeStageTemplates(patch,connection){
+  const undo=!patch;
+  const tx=DB.db.transaction(['templates','programs','settings'],'readwrite');
+  const settings=tx.objectStore('settings'),templates=tx.objectStore('templates');
+  return new Promise((resolve,reject)=>{
+    let result=null;
+    tx.onabort=()=>reject(tx.error||new Error('Шаблоны не изменены.'));
+    tx.oncomplete=()=>resolve(result);
+    const marker=settings.get(stagePatchKey),config=settings.get('githubBackup');
+    const active=settings.get('activeWorkout'),programs=tx.objectStore('programs').getAll();
+    const rows=templates.getAll();
+    rows.onsuccess=()=>{
+      const saved=marker.result?.value;
+      if(undo&&saved?.status!=='applied')return;
+      if(!undo&&saved){
+        result={status:saved.status};
+        return;
+      }
+      if(!undo&&(!connection?.repoId||config.result?.value?.repoId!==connection.repoId||!config.result.value.sha))return;
+      const change=undo?saved.reverse:patch;
+      if(document.querySelector('.modal-backdrop')||change.before.some(t=>t.id===active.result?.value?.templateId))return;
+      if(!stagePatchMatches(change,programs.result,rows.result)){
+        if(!undo){
+          result={status:'conflict'};
+          settings.put({id:stagePatchKey,value:result});
+        }
+        return;
+      }
+      const stamp=nowIso();
+      const updated=change.after.map(t=>({...t,updatedAt:stamp}));
+      const value=undo?{status:'undone'}:{status:'applied',reverse:{
+        programId:change.programId,stageId:change.stageId,before:updated,after:change.before
+      }};
+      for(const row of updated)templates.put(row);
+      settings.put({id:stagePatchKey,value});
+      markBackupChange(tx);
+      result={status:value.status,updated};
+    };
+  });
+}
+
+function showStagePatch(result){
+  stagePatchStatus=result.status;
+  if(result.updated){
+    state.templates=state.templates.map(t=>result.updated.find(row=>row.id===t.id)||t);
+    refreshUnresolvedExerciseGroups();
+  }
+  if(state.screen==='diary')warmupNotices.push(stagePatchText());
+  if(['settings','diary','programs','templates'].includes(state.screen)&&!document.querySelector('.modal-backdrop'))render();
+}
+
+async function checkStagePatch(){
+  const connection=backupConnection;
+  if(checkingStagePatch||!stagePatchPending()||!navigator.onLine||document.hidden)return;
+  checkingStagePatch=true;
+  clearTimeout(stagePatchRetry);
+  try{
+    const repo=await privateRepository(connection);
+    const patch=await githubRequest(connection.token,repo+'/git/blobs/'+stagePatchBlob,null,true);
+    if(backupConnection?.repoId!==connection.repoId)return;
+    const result=await changeStageTemplates(patch,connection);
+    if(result)showStagePatch(result);
+  }catch{
+    // Keep the phone usable offline and retry without interfering with automatic backups.
+  }finally{
+    checkingStagePatch=false;
+    if(stagePatchPending())stagePatchRetry=setTimeout(checkStagePatch,60000);
+  }
+}
+
+function stagePatchText(){
+  if(stagePatchPending())return 'Ожидается обновление третьей ступени. При подключении к сети FitTrack повторит проверку автоматически.';
+  if(stagePatchStatus==='applied')return 'Третья ступень обновлена. Заменены 4 шаблона.';
+  if(stagePatchStatus==='conflict')return 'Шаблоны третьей ступени отличаются от исходных. Сохранены данные телефона.';
+  if(stagePatchStatus==='undone')return 'Обновление третьей ступени отменено.';
+  return '';
+}
+
+async function undoStagePatch(){
+  if(!confirm('Вернуть четыре прежних шаблона третьей ступени? История тренировок сохранится.'))return;
+  try{
+    const result=await changeStageTemplates(null);
+    if(result)showStagePatch(result);
+    else alert('Отмена недоступна. Шаблоны изменились или тренировка ещё идёт.');
+  }catch{alert('Не удалось отменить обновление. Шаблоны не изменены.')}
 }
 
 function scheduleBackup(delay=3000){
@@ -180,7 +301,10 @@ function hasBackupData(data){
 }
 
 function backupCardHtml(){
-  return `<section class="card stack">
+  const patch=stagePatchText();
+  return `${patch?`<section class="card stack"><div class="status-line">${patch}</div>
+    ${stagePatchStatus==='applied'?'<button class="btn full" data-action="undo-stage-patch">Вернуть прежние шаблоны</button>':''}</section>`:''}
+  <section class="card stack">
     <div class="workout-title">Автоматические копии</div>
     <div class="status-line" id="backup-status" role="status">${esc(backupStatus())}</div>
     ${backupConnection?`
@@ -254,6 +378,7 @@ function openBackupSetup(){
 }
 
 function bindBackupSettings(){
+  app.querySelector('[data-action="undo-stage-patch"]')?.addEventListener('click',undoStagePatch);
   app.querySelector('[data-action="connect-backup"]').onclick=openBackupSetup;
   app.querySelector('[data-action="disconnect-backup"]')?.addEventListener('click',async()=>{
     if(backupRunning)return alert('Идёт отправка. Попробуй через несколько секунд.');
