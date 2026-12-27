@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.15.3';
+const APP_VERSION='0.15.4';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -569,7 +569,7 @@ async function hideActiveWorkout(){if(!state.active)return;await saveActive();st
 
 function setValueLabel(value,unit=''){return value!==''&&value!=null?`${value}${unit}`:'—'}
 function setSummaryLine(set){return `${set?.warmup===true?'Р · ':''}${setValueLabel(set?.weight,' кг')} × ${setValueLabel(set?.reps)}`}
-function exerciseSetsSummary(exercise){const sets=exercise?.sets||[];const goal=repGoal(exercise);return sets.length?(goal?'Цель '+goalLabel(goal)+' · ':'')+sets.map(setSummaryLine).join(' · '):'Нет подходов'}
+function exerciseSetsSummary(exercise){const sets=exercise?.sets||[];return sets.length?sets.map(setSummaryLine).join(' · '):'Нет подходов'}
 function normalizeTemplateExercises(template){
   template.exercises=(Array.isArray(template.exercises)?template.exercises:[]).filter(Boolean).map(exercise=>({
     ...exercise,
@@ -614,48 +614,10 @@ function hasTrainingTargets(item){
   return item?.exercises?.some(e=>repGoal(e)||e.sets?.some(s=>s.warmup===true));
 }
 
+// Preserve legacy repetition ranges for imports, copies and backups.
 function repGoal(exercise){
   const r=exercise?.repRange;
   return Number.isInteger(r?.min)&&Number.isInteger(r?.max)&&r.min>=1&&r.min<=r.max&&r.max<=999?r:null;
-}
-
-function goalLabel(goal){
-  return goal.min===goal.max?String(goal.min):`${goal.min}–${goal.max}`;
-}
-
-function rangeControls(exercise,editable){
-  const goal=repGoal(exercise);
-  if(!editable)return goal?`<div class="goal-label">Цель · ${goalLabel(goal)} повторений</div>`:'';
-  return `<details class="rep-goal">
-    <summary>${goal?'Цель · '+goalLabel(goal)+' повт.':'Задать цель по повторениям'}</summary>
-    <div class="goal-presets">${[[6,8],[8,12],[12,15]].map(([a,b])=>`<button data-range="${a},${b}">${a}–${b}</button>`).join('')}</div>
-    <div class="goal-fields">
-      <input type="number" inputmode="numeric" min="1" max="999" aria-label="Минимум повторений" placeholder="От" value="${goal?.min??''}">
-      <span>–</span>
-      <input type="number" inputmode="numeric" min="1" max="999" aria-label="Максимум повторений" placeholder="До" value="${goal?.max??''}">
-      <button class="btn primary" data-apply-goal>Задать</button>
-    </div>
-    <div class="goal-error" role="alert"></div>
-    <div class="subtitle">Цель для рабочих подходов. Введённые веса и повторения сохранятся.</div>
-    ${goal?'<button data-clear-goal>Убрать цель</button>':''}
-  </details>`;
-}
-
-function bindRangeControls(box,exercise,save){
-  const controls=box.querySelector('.rep-goal');
-  if(!controls)return;
-  function setGoal(min,max){
-    const repRange={min,max};
-    if(!repGoal({repRange})){
-      controls.querySelector('.goal-error').textContent='Укажи целые числа от 1 до 999. Минимум не должен превышать максимум.';
-      return;
-    }
-    exercise.repRange=repRange;
-    save();
-  }
-  controls.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>setGoal(...b.dataset.range.split(',').map(Number)));
-  controls.querySelector('[data-apply-goal]').onclick=()=>setGoal(...Array.from(controls.querySelectorAll('input'),input=>input.valueAsNumber));
-  controls.querySelector('[data-clear-goal]')?.addEventListener('click',()=>{exercise.repRange=null;save()});
 }
 
 function setRoleButton(set,index,editable){
@@ -830,7 +792,6 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
       transfers.set(exercise,previous?{...weightTransfer(sets,previous),time:previous.time,other:previous.other}:null);
     }
     const transfer=transfers.get(exercise);
-    const goalUI=rangeControls(exercise,editable);
     const roleHelp=editable?'Нажми номер подхода, чтобы отметить разминку (Р) или снять отметку.':'Р — разминка';
     const help=editable||sets.some(s=>s.warmup===true)?`<div class="role-help">${roleHelp}</div>`:'';
     const previousCell=set=>{
@@ -838,9 +799,8 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
       const old=transfer.source.get(set);
       return `<span class="previous-set">${old?`${esc(old.weight)} × ${esc(old.reps)}`:'—'}</span>`;
     };
-    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div>${goalUI}<div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}">${setRoleButton(set,i,editable)}${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${help}${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
+    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}">${setRoleButton(set,i,editable)}${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${help}${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
     const modalEl=overlay.querySelector('.exercise-set-modal');
-    bindRangeControls(modalEl,exercise,async()=>{draw();await changed()});
     modalEl.querySelectorAll('[data-warmup]').forEach(button=>button.onclick=async()=>{
       const set=sets[Number(button.dataset.warmup)];
       set.warmup=set.warmup!==true;

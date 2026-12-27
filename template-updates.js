@@ -61,10 +61,6 @@ function compareTemplate(template,workout,latest){
     }
     const index=planned.indexOf(target),original=target.sets||[];
     order.push({index,name:target.name});
-    const range=repGoal(exercise),prior=repGoal(target);
-    if((range||Object.hasOwn(exercise,'repRange'))&&(range?.min!==prior?.min||range?.max!==prior?.max)){
-      add(exercise,{type:'range',index,after:range});
-    }
     // New workouts carry set references so removing a warm-up cannot shift every weight.
     const linked=sets.some(s=>s?.templateSetId);
     sets.forEach((s,i)=>{
@@ -134,9 +130,6 @@ function applyTemplateChanges(review){
         replacements.add(replace);
         items[replace]=row;
       }
-    }else if(type==='range'){
-      if(after)items[index].repRange={...after};
-      else delete items[index].repRange;
     }else if(type==='order'){
       const indices=selectedOrder(order,review.template.exercises.length).map(e=>e.index);
       const sorted=indices.map(i=>items[i]);
@@ -195,8 +188,6 @@ function openTemplateReview(reviews){
           <option value="-1">Добавить в конец</option>${review.missing.map(i=>`<option value="${i}" ${i===c.replace?'selected':''}>Заменить · ${esc(review.template.exercises[i].name)}</option>`).join('')}</select>`;
         title='Включить в шаблон';
       }
-    }else if(c.type==='range'){
-      title=c.after?'Цель · '+goalLabel(c.after)+' повт.':'Убрать цель по повторениям';
     }else if(c.type==='warmup'){
       title=`№ ${c.pos+1} · ${c.after?'Сделать разминочным':'Сделать рабочим'}`;
     }else if(c.type==='order'){
