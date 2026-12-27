@@ -306,3 +306,31 @@ h1{font-size:24px;line-height:1.1;margin:0;font-weight:700}.subtitle,.muted{colo
   .picker-modal .pick-note,.picker-modal .pick-origin{display:none}
   .picker-modal{padding-block:6px;max-height:98dvh;height:98dvh}
 }
+
+/* Work sets and optional goal in the shared editor. */
+.rep-goal,.goal-label{margin-top:10px;font-size:14px;color:var(--accent-text)}
+.rep-goal summary,.rep-goal button{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:12px;padding:6px 10px;font-size:14px;font-weight:600}
+.rep-goal summary,.rep-goal button:not(.primary){background:var(--accent-soft);color:var(--accent-text);border:0}
+.rep-goal summary{justify-content:space-between;list-style:none;padding-inline:12px}
+.rep-goal summary::-webkit-details-marker{display:none}
+.rep-goal summary::after{content:'⌄';font-size:18px}
+.rep-goal[open] summary::after{content:'⌃'}
+.goal-presets,.goal-fields{display:flex;align-items:center;gap:8px;margin:9px 0}
+.goal-presets button,.goal-fields input{flex:1;min-width:0}
+.goal-fields input{font-size:16px;text-align:center;padding:8px;height:44px}
+.goal-error{color:var(--danger);font-size:13px}
+.rep-goal [data-clear-goal]{margin-top:8px;width:100%}
+.load-tip{margin-top:9px;padding:10px 12px;border-radius:12px;background:var(--panel2);color:var(--text);font-size:14px;line-height:1.4}
+.load-tip[hidden]{display:none}
+.exercise-set-body .exercise-set-columns{margin-top:11px}
+.exercise-set-body .exercise-set-number{width:100%;height:44px;border:0;padding:0;color:var(--text-secondary)}
+.exercise-set-body .exercise-set-number.is-warmup{color:var(--accent-text);background:var(--accent-soft);font-weight:750}
+.role-help{margin:6px 3px 12px;font-size:12px;line-height:1.4;color:var(--muted)}
+.exercise-set-modal:not(.with-previous) :is(.exercise-set-columns,.exercise-set-row).template{grid-template-columns:44px minmax(0,1fr) minmax(0,1fr) 44px}
+.exercise-set-modal:not(.with-previous) :is(.exercise-set-columns,.exercise-set-row).workout{grid-template-columns:44px minmax(0,1fr) minmax(0,1fr) 40px 38px}
+.with-previous .exercise-set-body :is(.exercise-set-columns,.exercise-set-row){grid-template-columns:44px minmax(70px,1.3fr) minmax(0,1.1fr) minmax(0,1fr) 44px 44px}
+@media(max-width:365px){
+  .with-previous .exercise-set-body :is(.exercise-set-columns,.exercise-set-row){grid-template-columns:40px minmax(58px,1.2fr) minmax(0,1.15fr) minmax(0,1fr) 40px 40px;gap:2px}
+  .with-previous .exercise-set-body :is(.exercise-set-remove,.check){width:40px}
+  .with-previous .exercise-set-row input{padding:1px}
+}

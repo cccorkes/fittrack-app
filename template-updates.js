@@ -29,7 +29,7 @@ function compareTemplate(template,workout,latest){
   const numeric=n=>(typeof n==='number'||typeof n==='string'&&n.trim()!=='')&&Number.isFinite(Number(n));
   const usable=s=>s&&s.done!==false&&numeric(s.reps)&&Number(s.reps)>0;
   const hasWeight=s=>numeric(s.weight)&&Number(s.weight)>=0;
-  const value=s=>({weight:hasWeight(s)?Number(s.weight):'',reps:Number(s.reps)});
+  const value=s=>({...(s.warmup===true?{warmup:true}:{}),weight:hasWeight(s)?Number(s.weight):'',reps:Number(s.reps)});
   const add=(exercise,change)=>{
     if(!byExercise.has(exercise))byExercise.set(exercise,[]);
     const row={...change,selected:!!change.selected};
@@ -61,6 +61,10 @@ function compareTemplate(template,workout,latest){
     }
     const index=planned.indexOf(target),original=target.sets||[];
     order.push({index,name:target.name});
+    const range=repGoal(exercise),prior=repGoal(target);
+    if((range||Object.hasOwn(exercise,'repRange'))&&(range?.min!==prior?.min||range?.max!==prior?.max)){
+      add(exercise,{type:'range',index,after:range});
+    }
     // New workouts carry set references so removing a warm-up cannot shift every weight.
     const linked=sets.some(s=>s?.templateSetId);
     sets.forEach((s,i)=>{
@@ -85,8 +89,12 @@ function compareTemplate(template,workout,latest){
         return;
       }
       const before={index,pos,old,actual:value(s)};
+      if((s.warmup===true)!==(old.warmup===true)){
+        if((!linked&&sets.length!==original.length)||typeof s.warmup!=='boolean'){ambiguous=true;return}
+        add(exercise,{...before,type:'warmup',after:s.warmup===true});
+      }
       if(hasWeight(s)&&(!hasWeight(old)||Number(s.weight)!==Number(old.weight))){
-        const selected=!stale&&!!workout.templateId&&hasWeight(old)&&Number(old.weight)>0&&
+        const selected=!s.warmup&&!old.warmup&&!stale&&!!workout.templateId&&hasWeight(old)&&Number(old.weight)>0&&
           Number(s.weight)>Number(old.weight)&&Number(old.reps)>0&&Number(s.reps)>=Number(old.reps)&&
           (linked?!!s.templateSetId:sets.length===original.length);
         add(exercise,{...before,type:'weight',after:Number(s.weight),selected});
@@ -113,19 +121,22 @@ function applyTemplateChanges(review){
   normalizeTemplateExercises(template);
   const items=template.exercises;
   const replacements=new Set();
-  const newSet=s=>({id:uid(),weight:s.weight,reps:s.reps});
+  const newSet=s=>({id:uid(),...(s.warmup===true?{warmup:true}:{}),weight:s.weight,reps:s.reps});
   for(const change of review.changes){
     if(!change.selected)continue;
     const {type,index,pos,after,exercise,replace,order}=change;
     if(type==='exercise'){
       const row={id:uid(),exerciseId:exercise.exerciseId||null,name:exercise.name,group:exercise.group||'Другое',
-        multiplier:exercise.multiplier||1,sets:change.sets.map(newSet)};
+        multiplier:exercise.multiplier||1,...(repGoal(exercise)?{repRange:{...exercise.repRange}}:{}),sets:change.sets.map(newSet)};
       if(replace===-1)items.push(row);
       else{
         if(!review.missing.includes(replace)||replacements.has(replace))throw Error('Invalid replacement');
         replacements.add(replace);
         items[replace]=row;
       }
+    }else if(type==='range'){
+      if(after)items[index].repRange={...after};
+      else delete items[index].repRange;
     }else if(type==='order'){
       const indices=selectedOrder(order,review.template.exercises.length).map(e=>e.index);
       const sorted=indices.map(i=>items[i]);
@@ -184,6 +195,10 @@ function openTemplateReview(reviews){
           <option value="-1">Добавить в конец</option>${review.missing.map(i=>`<option value="${i}" ${i===c.replace?'selected':''}>Заменить · ${esc(review.template.exercises[i].name)}</option>`).join('')}</select>`;
         title='Включить в шаблон';
       }
+    }else if(c.type==='range'){
+      title=c.after?'Цель · '+goalLabel(c.after)+' повт.':'Убрать цель по повторениям';
+    }else if(c.type==='warmup'){
+      title=`№ ${c.pos+1} · ${c.after?'Сделать разминочным':'Сделать рабочим'}`;
     }else if(c.type==='order'){
       title='Сохранить порядок тренировки';
       detail=' ';
@@ -192,7 +207,7 @@ function openTemplateReview(reviews){
       detail=setText(c.after);
     }else{
       const weight=c.type==='weight';
-      title=`№ ${c.pos+1} · ${weight?'Вес':'Повторения'} <b>${esc(setValueLabel(c.old[c.type]))} → ${c.after}${weight?' кг':''}</b>`;
+      title=`№ ${c.pos+1} · ${c.actual.warmup?'Разминка · ':''}${weight?'Вес':'Повторения'} <b>${esc(setValueLabel(c.old[c.type]))} → ${c.after}${weight?' кг':''}</b>`;
       if(weight&&Number(c.old.reps)!==c.actual.reps)detail=`Повторения · план ${esc(setValueLabel(c.old.reps))}, выполнено ${c.actual.reps}`;
     }
     return `<label><input type="checkbox" data-change="${id}" ${c.selected?'checked':''}><span>${title}${detail?`<small>${detail}</small>`:''}</span></label>${extra}`;

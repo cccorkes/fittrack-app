@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.14.0';
+const APP_VERSION='0.15.0';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -167,7 +167,7 @@ async function repairExerciseGroups(){
   }
   refreshUnresolvedExerciseGroups();
 }
-function workoutVolume(w){return (w.exercises||[]).reduce((sum,e)=>sum+(e.sets||[]).reduce((s,set)=>s+(set.done!==false?(Number(set.weight)||0)*(Number(set.reps)||0)*(Number(e.multiplier)||1):0),0),0)}
+function workoutVolume(w){return (w.exercises||[]).reduce((sum,e)=>sum+(e.sets||[]).reduce((s,set)=>s+(set.done!==false&&set.warmup!==true?(Number(set.weight)||0)*(Number(set.reps)||0)*(Number(e.multiplier)||1):0),0),0)}
 function programStages(program){const saved=Array.isArray(program?.stages)?program.stages.filter(stage=>stage&&stage.id):[];if(saved.length)return saved.map(stage=>({...stage,templateIds:Array.isArray(stage.templateIds)?stage.templateIds:[],targetWorkouts:Math.max(1,Number(stage.targetWorkouts)||1),minWeeks:Math.max(0,Number(stage.minWeeks)||0)}));const templateIds=Array.isArray(program?.templateIds)?program.templateIds:[];return templateIds.length?[{id:`${program.id}:legacy`,name:'Основная ступень',templateIds,targetWorkouts:1,minWeeks:0,legacy:true}]:[]}
 function activeProgramStage(program){const stages=programStages(program);return stages.find(stage=>stage.id===program?.activeStageId)||stages[0]||null}
 function countedStageWorkouts(workouts,programId,stageId){
@@ -403,8 +403,8 @@ async function clearActive(){await DB.put('settings',{id:'activeWorkout',value:n
 async function hideActiveWorkout(){if(!state.active)return;await saveActive();state.screen='diary';render()}
 
 function setValueLabel(value,unit=''){return value!==''&&value!=null?`${value}${unit}`:'—'}
-function setSummaryLine(set){return `${setValueLabel(set?.weight,' кг')} × ${setValueLabel(set?.reps)}`}
-function exerciseSetsSummary(exercise){const sets=exercise?.sets||[];return sets.length?sets.map(setSummaryLine).join(' · '):'Нет подходов'}
+function setSummaryLine(set){return `${set?.warmup===true?'Р · ':''}${setValueLabel(set?.weight,' кг')} × ${setValueLabel(set?.reps)}`}
+function exerciseSetsSummary(exercise){const sets=exercise?.sets||[];const goal=repGoal(exercise);return sets.length?(goal?'Цель '+goalLabel(goal)+' · ':'')+sets.map(setSummaryLine).join(' · '):'Нет подходов'}
 function normalizeTemplateExercises(template){
   template.exercises=(Array.isArray(template.exercises)?template.exercises:[]).filter(Boolean).map(exercise=>({
     ...exercise,
@@ -445,12 +445,105 @@ function bindExerciseReorder(container,exercises,onCommit,onMove){
     source.addEventListener('pointermove',move);source.addEventListener('pointerup',end);source.addEventListener('pointercancel',pointerCancel);source.addEventListener('lostpointercapture',pointerLost);document.addEventListener('touchmove',moveTouch,{passive:false});document.addEventListener('touchend',finishTouch,{passive:true});document.addEventListener('touchcancel',cancel,{passive:true});document.addEventListener('visibilitychange',cancelWhenHidden);window.addEventListener('blur',cancel);
   }));
 }
+function hasTrainingTargets(item){
+  return item?.exercises?.some(e=>repGoal(e)||e.sets?.some(s=>s.warmup===true));
+}
+
+function repGoal(exercise){
+  const r=exercise?.repRange;
+  return Number.isInteger(r?.min)&&Number.isInteger(r?.max)&&r.min>=1&&r.min<=r.max&&r.max<=999?r:null;
+}
+
+function goalLabel(goal){
+  return goal.min===goal.max?String(goal.min):`${goal.min}–${goal.max}`;
+}
+
+// Use a whole series at a single load. A missing row is never a successful set.
+function loadAdvice(sets,goal){
+  if(!goal)return '';
+  const work=sets.filter(s=>s?.warmup!==true);
+  if(!work.length)return 'Для подсказки нужен рабочий подход.';
+  if(work.some(s=>!s||s.done===false))return 'Остались невыполненные рабочие подходы. Для прибавки пока мало данных.';
+  if(work.some(s=>!Number.isInteger(Number(s.reps))||Number(s.reps)<1))return 'Проверь повторения в рабочих подходах.';
+  const least=Math.min(...work.map(s=>Number(s.reps)));
+  if(least<goal.min)return 'Меньше цели. Проверь отдых между подходами. Если техника страдает, уменьши нагрузку.';
+  const weight=Number(work[0].weight);
+  if(work.some(s=>Number(s.weight)!==weight))return 'В рабочих подходах разный вес. Сравни каждый подход с прошлым результатом отдельно.';
+  const weighted=weight>0&&Number.isFinite(weight);
+  if(least>=goal.max)return weighted
+    ?`Цель достигнута во всех рабочих подходах. Если техника сохранилась и есть запас, попробуй минимальную прибавку к ${weight} кг.`
+    :'Цель достигнута. Повтори с той же нагрузкой и сохрани технику.';
+  const number=sets.findIndex(s=>s?.warmup!==true&&Number(s.reps)===least)+1;
+  return (weighted?`Оставь ${weight} кг. `:'')+`Попробуй добавить одно повторение в подходе № ${number}, сохраняя технику.`;
+}
+
+function progressionText(exercise,transfer,live){
+  const goal=repGoal(exercise);
+  if(!goal)return '';
+  const sets=exercise.sets,work=sets.filter(s=>s.warmup!==true);
+  if(!work.length)return 'Для подсказки нужен рабочий подход.';
+  if(live){
+    const done=work.filter(s=>s.done).length;
+    if(done===0){
+      if(!transfer?.comparable||work.some(s=>!transfer.source.get(s)))return 'Отметь рабочие подходы, чтобы получить подсказку.';
+      const prior=sets.map(s=>s.warmup===true?s:transfer.source.get(s));
+      const changed=prior.some((s,i)=>s&&s.warmup!==true&&Number(sets[i].weight)>0&&Number(s.weight)!==Number(sets[i].weight));
+      if(changed)return 'Вес отличается от прошлой тренировки. Сравни подходы перед переносом.';
+      return 'По прошлой тренировке · '+loadAdvice(prior,goal);
+    }
+    if(done<work.length)return `Выполнено рабочих подходов ${done} из ${work.length}.`;
+  }
+  return 'В следующий раз · '+loadAdvice(sets,goal);
+}
+
+function rangeControls(exercise,editable){
+  const goal=repGoal(exercise);
+  if(!editable)return goal?`<div class="goal-label">Цель · ${goalLabel(goal)} повторений</div>`:'';
+  return `<details class="rep-goal">
+    <summary>${goal?'Цель · '+goalLabel(goal)+' повт.':'Задать цель по повторениям'}</summary>
+    <div class="goal-presets">${[[6,8],[8,12],[12,15]].map(([a,b])=>`<button data-range="${a},${b}">${a}–${b}</button>`).join('')}</div>
+    <div class="goal-fields">
+      <input type="number" inputmode="numeric" min="1" max="999" aria-label="Минимум повторений" placeholder="От" value="${goal?.min??''}">
+      <span>–</span>
+      <input type="number" inputmode="numeric" min="1" max="999" aria-label="Максимум повторений" placeholder="До" value="${goal?.max??''}">
+      <button class="btn primary" data-apply-goal>Задать</button>
+    </div>
+    <div class="goal-error" role="alert"></div>
+    <div class="subtitle">Цель для рабочих подходов. Введённые веса и повторения сохранятся.</div>
+    ${goal?'<button data-clear-goal>Убрать цель</button>':''}
+  </details>`;
+}
+
+function bindRangeControls(box,exercise,save){
+  const controls=box.querySelector('.rep-goal');
+  if(!controls)return;
+  function setGoal(min,max){
+    const repRange={min,max};
+    if(!repGoal({repRange})){
+      controls.querySelector('.goal-error').textContent='Укажи целые числа от 1 до 999. Минимум не должен превышать максимум.';
+      return;
+    }
+    exercise.repRange=repRange;
+    save();
+  }
+  controls.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>setGoal(...b.dataset.range.split(',').map(Number)));
+  controls.querySelector('[data-apply-goal]').onclick=()=>setGoal(...Array.from(controls.querySelectorAll('input'),input=>input.valueAsNumber));
+  controls.querySelector('[data-clear-goal]')?.addEventListener('click',()=>{exercise.repRange=null;save()});
+}
+
+function setRoleButton(set,index,editable){
+  const warm=set.warmup===true;
+  const attrs=`class="exercise-set-number${warm?' is-warmup':''}" aria-label="Подход ${index+1} · ${warm?'разминка':'рабочий'}"`;
+  return editable?`<button ${attrs} data-warmup="${index}" aria-pressed="${warm}">${warm?'Р':index+1}</button>`:
+    `<span ${attrs}>${warm?'Р':index+1}</span>`;
+}
+
 function previousExercise(workouts,workout,exercise,templates){
   const key=stageTemplateName(exercise.name);
   const started=Date.parse(workout.startedAt),name=stageTemplateName(workout.name);
   const candidates=templates.filter(t=>!t.deletedAt&&stageTemplateName(t.name)===name);
   const allowLegacy=name&&candidates.length===1&&candidates[0].id===workout.templateId;
-  let latest=null;
+  let latest=null,lastSeen=-Infinity;
   for(const w of workouts){
     const time=Date.parse(w.completedAt);
     if(w.deletedAt||!Number.isFinite(time)||time>=started||time<=(latest?.time??-Infinity))continue;
@@ -458,15 +551,38 @@ function previousExercise(workouts,workout,exercise,templates){
     const items=w.exercises||[];
     let matches=exercise.exerciseId?items.filter(e=>e.exerciseId===exercise.exerciseId):[];
     if(!matches.length&&key)matches=items.filter(e=>stageTemplateName(e.name)===key);
+    if(matches.length)lastSeen=Math.max(lastSeen,time);
     if(matches.length!==1||Number(matches[0].multiplier||1)!==Number(exercise.multiplier||1))continue;
     const sets=(matches[0].sets||[]).map(s=>s.done!==false&&Number(s.reps)>0&&s.weight!=null&&s.weight!==''&&Number.isFinite(Number(s.weight))&&Number(s.weight)>=0?s:null);
-    if(sets.some(Boolean))latest={time,sets};
+    if(sets.some(Boolean))latest={time,sets,rows:matches[0].sets,exerciseId:matches[0].exerciseId,templateId:w.templateId};
+  }
+  if(latest){
+    latest.comparable=latest.time===lastSeen&&(latest.templateId||null)===(workout.templateId||null)&&
+      (!exercise.exerciseId||!latest.exerciseId||exercise.exerciseId===latest.exerciseId);
   }
   return latest;
 }
-function weightTransfer(sets,previous){
-  const source=new Map(sets.map((set,i)=>[set,previous.sets[i]]));
-  const undo=new Map();
+function weightTransfer(sets,previous,undo=new Map()){
+  const rows=previous.rows||previous.sets,source=new Map();
+  const warm=s=>s?.warmup===true;
+  // Keep the original row identities even if a set is removed while the editor is open.
+  const linked=sets.some(s=>s.templateSetId)&&rows.some(s=>s?.templateSetId);
+  const sameLength=sets.length===rows.length;
+  const byRole=[[],[]],offset=[0,0];
+  rows.forEach((s,i)=>byRole[Number(warm(s))].push(i));
+  for(const [i,set] of sets.entries()){
+    const role=Number(warm(set));
+    let pos=sameLength?i:byRole[role][offset[role]++];
+    if(linked){
+      const id=set.templateSetId;
+      pos=id?rows.findIndex(s=>(s?.templateSetId||s?.id)===id):-1;
+    }
+    const candidate=previous.sets[pos];
+    source.set(set,candidate&&warm(candidate)===warm(set)?candidate:null);
+  }
+  const work=sets.filter(s=>!warm(s));
+  const comparable=previous.comparable&&!previous.other&&work.length===byRole[0].length&&
+    work.every(s=>source.get(s))&&new Set(work.map(s=>source.get(s))).size===work.length;
   function eligible(set){
     const old=source.get(set);
     return !set.done&&old&&(set.weight==null||set.weight===''||Number(set.weight)!==Number(old.weight));
@@ -482,7 +598,7 @@ function weightTransfer(sets,previous){
     for(const [set,value] of undo)if(!set.done)set.weight=value;
     undo.clear();
   }
-  return {source,undo,eligible,apply,revert};
+  return {source,undo,eligible,apply,revert,comparable,previous};
 }
 function exerciseChoice(row){
   return {id:row.exerciseId||null,name:row.name,group:row.group||'Другое',multiplier:Number(row.multiplier)===2?2:1};
@@ -493,8 +609,8 @@ function sameChoice(row,choice){
 }
 
 function exerciseFromChoice(choice,planned,template){
-  const sets=planned.map(s=>({id:uid(),weight:s.weight??'',reps:s.reps??'',...(!template?{done:false}:{})}));
-  return {id:uid(),exerciseId:choice.id,name:choice.name,group:choice.group,multiplier:choice.multiplier||1,sets};
+  const sets=planned.map(s=>({id:uid(),...(s.warmup===true?{warmup:true}:{}),weight:s.weight??'',reps:s.reps??'',...(!template?{done:false}:{})}));
+  return {id:uid(),exerciseId:choice.id,name:choice.name,group:choice.group,multiplier:choice.multiplier||1,...(repGoal(choice)?{repRange:{...choice.repRange}}:{}),sets};
 }
 
 function exerciseSwap(original,choice,live){
@@ -502,7 +618,7 @@ function exerciseSwap(original,choice,live){
   const completed=live?sets.filter(s=>s.done):[];
   const remaining=live?sets.filter(s=>!s.done):sets;
   if((sets.length&&!remaining.length)||sameChoice(original,choice))return null;
-  const planned=choice.plan?.length?choice.plan:remaining.map(s=>({reps:s.reps}));
+  const planned=choice.plan?.length?choice.plan:remaining.map(s=>({reps:s.reps,warmup:s.warmup}));
   const next=exerciseFromChoice(choice,planned.length?planned:[{}],!live);
   if(live){
     next.replacedExercise=original.replacedExercise||{exerciseId:original.exerciseId||null,name:original.name};
@@ -595,13 +711,34 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
       transfers.set(exercise,previous?{...weightTransfer(sets,previous),time:previous.time,other:previous.other}:null);
     }
     const transfer=transfers.get(exercise);
+    const live=trackDone&&!state.active?.editingWorkoutId;
+    const goalUI=rangeControls(exercise,editable);
+    const roleHelp=editable?'Нажми номер подхода, чтобы отметить разминку (Р) или снять отметку.':'Р — разминка';
+    const help=editable||sets.some(s=>s.warmup===true)?`<div class="role-help">${roleHelp}</div>`:'';
     const previousCell=set=>{
       if(!transfer)return '';
       const old=transfer.source.get(set);
       return `<span class="previous-set">${old?`${esc(old.weight)} × ${esc(old.reps)}`:'—'}</span>`;
     };
-    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}"><span class="exercise-set-number">${i+1}</span>${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
+    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div>${goalUI}<div class="load-tip" aria-live="polite"></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}">${setRoleButton(set,i,editable)}${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${help}${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
     const modalEl=overlay.querySelector('.exercise-set-modal');
+    const updateAdvice=()=>{
+      const area=modalEl.querySelector('.load-tip');
+      area.textContent=mode==='template'?'':progressionText(exercise,transfer,live);
+      area.hidden=!area.textContent;
+    };
+    updateAdvice();
+    bindRangeControls(modalEl,exercise,async()=>{draw();await changed()});
+    modalEl.querySelectorAll('[data-warmup]').forEach(button=>button.onclick=async()=>{
+      const set=sets[Number(button.dataset.warmup)];
+      set.warmup=set.warmup!==true;
+      if(transfer){
+        const next=weightTransfer(sets,transfer.previous,transfer.undo);
+        Object.assign(transfer,next);
+      }
+      draw();
+      await changed();
+    });
     const updateWeightActions=()=>{
       if(!transfer)return;
       const area=modalEl.querySelector('.weight-actions');
@@ -619,9 +756,9 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
     modalEl.querySelector('[data-set-editor-close]').onclick=close;modalEl.querySelector('[data-set-editor-done]').onclick=close;
     modalEl.querySelector('[data-editor-previous]').onclick=()=>navigate(-1);modalEl.querySelector('[data-editor-next]').onclick=()=>navigate(1);
     modalEl.querySelector('[data-editor-add]').onclick=()=>editable&&addSet(exercise);
-    modalEl.querySelectorAll('[data-editor-field]').forEach(input=>input.oninput=async event=>{const set=sets.find(s=>s.id===event.target.dataset.editorSid);if(!set)return;set[event.target.dataset.editorField]=event.target.value===''?'':Number(event.target.value);if(transfer&&event.target.dataset.editorField==='weight'){transfer.undo.delete(set);input.classList.remove('weight-copied');updateWeightActions()}await changed()});
+    modalEl.querySelectorAll('[data-editor-field]').forEach(input=>input.oninput=async event=>{const set=sets.find(s=>s.id===event.target.dataset.editorSid);if(!set)return;set[event.target.dataset.editorField]=event.target.value===''?'':Number(event.target.value);if(transfer&&event.target.dataset.editorField==='weight'){transfer.undo.delete(set);input.classList.remove('weight-copied');updateWeightActions()}updateAdvice();await changed()});
     modalEl.querySelectorAll('[data-editor-toggle]').forEach(button=>button.onclick=async()=>{const set=sets.find(s=>s.id===button.dataset.editorToggle);if(!set)return;set.done=!set.done;transfer?.undo.delete(set);await changed();draw()});
-    modalEl.querySelectorAll('[data-editor-remove]').forEach(button=>button.onclick=async()=>{if(sets.length<=1)return;const index=sets.findIndex(s=>s.id===button.dataset.editorRemove);if(index<0)return;transfer?.undo.delete(sets[index]);sets.splice(index,1);await changed();draw()});
+    modalEl.querySelectorAll('[data-editor-remove]').forEach(button=>button.onclick=async()=>{if(sets.length<=1)return;const index=sets.findIndex(s=>s.id===button.dataset.editorRemove);if(index<0)return;transfer?.undo.delete(sets[index]);if(transfer&&sets[index].warmup!==true)transfer.comparable=false;sets.splice(index,1);await changed();draw()});
     modalEl.querySelector('[data-editor-delete-exercise]')?.addEventListener('click',async()=>{if(confirm('Удалить упражнение?')){await onDelete(exercise);close()}})
   };
   overlay.addEventListener('click',event=>{if(event.target===overlay)close()});document.body.appendChild(overlay);draw()
@@ -631,7 +768,7 @@ function restSecondsLeft(w){return w?.restEndsAt?Math.max(0,Math.ceil((new Date(
 function renderWorkout(){const w=state.active,editing=!!w.editingWorkoutId,elapsed=activeWorkoutElapsed(w),restLeft=restSecondsLeft(w),programLabel=w.programId&&w.programStageName?`<div class="notice workout-program-notice">Программа · ${esc(w.programStageName)}</div>`:'';
   const exHtml=w.exercises.length?w.exercises.map((e,i)=>compactExerciseRow(e,i,'workout')).join(''):`<div class="empty">Добавь первое упражнение</div>`;
   const round=w.mode==='circuit'?`<section class="card round-card"><div class="row between"><div><div class="workout-title">Круговой режим</div><div class="round-progress">Упражнения подряд → отдых после круга</div></div><span class="chip">Круг ${w.currentRound}/${w.plannedRounds||'∞'}</span></div><div id="restTimer" class="timer-display ${restLeft?'':'hidden'}">${timeMMSS(restLeft||w.roundRestSeconds||120)}</div><div class="row"><button class="btn full" data-action="round-done">Завершить круг</button><button class="btn primary full" data-action="rest">Отдых ${timeMMSS(w.roundRestSeconds||120)}</button></div></section>`:'';
-  app.innerHTML=shell(`${programLabel}<div class="sticky-metrics"><div class="metric-grid"><div class="card"><div class="metric-label">Время</div><div class="metric-value" id="elapsed">${timeHHMMSS(elapsed)}</div></div><div class="card"><div class="metric-label">Объём</div><div class="metric-value" id="volume">${nfmt(workoutVolume(w))} кг</div></div></div></div><div class="field"><label>Название</label><input id="workoutName" value="${esc(w.name)}"></div><div class="stack" style="margin-top:10px"><div id="workoutExerciseList" class="stack">${exHtml}</div>${round}<button class="btn full" data-action="add-exercise">+ Добавить упражнение</button><button class="btn primary full" data-action="finish">${editing?'Сохранить изменения':'Завершить тренировку'}</button><button class="btn danger full" data-action="discard">${editing?'Отменить редактирование':'Удалить тренировку'}</button></div>${editing?'<div class="workout-edit-toolbar"><button class="workout-modal-close" data-action="close-editing" aria-label="Закрыть редактирование">⌄</button></div>':''}`,editing?'Редактирование':'Тренировка',editing?'Исходная длительность сохранена':'Автосохранение включено',true);
+  app.innerHTML=shell(`${programLabel}<div class="sticky-metrics"><div class="metric-grid"><div class="card"><div class="metric-label">Время</div><div class="metric-value" id="elapsed">${timeHHMMSS(elapsed)}</div></div><div class="card"><div class="metric-label">Рабочий объём</div><div class="metric-value" id="volume">${nfmt(workoutVolume(w))} кг</div></div></div></div><div class="field"><label>Название</label><input id="workoutName" value="${esc(w.name)}"></div><div class="stack" style="margin-top:10px"><div id="workoutExerciseList" class="stack">${exHtml}</div>${round}<button class="btn full" data-action="add-exercise">+ Добавить упражнение</button><button class="btn primary full" data-action="finish">${editing?'Сохранить изменения':'Завершить тренировку'}</button><button class="btn danger full" data-action="discard">${editing?'Отменить редактирование':'Удалить тренировку'}</button></div>${editing?'<div class="workout-edit-toolbar"><button class="workout-modal-close" data-action="close-editing" aria-label="Закрыть редактирование">⌄</button></div>':''}`,editing?'Редактирование':'Тренировка',editing?'Исходная длительность сохранена':'Автосохранение включено',true);
   app.querySelector('.app-shell')?.classList.toggle('editing-workout',editing);
   if(!editing)state.workoutTimer=setInterval(()=>{const el=app.querySelector('#elapsed');if(el)el.textContent=timeHHMMSS(activeWorkoutElapsed(w))},1000);
   if(w.restEndsAt)resumeRestTimer();
@@ -1217,7 +1354,7 @@ function exercisePicker(onPick,{original=null,exercises=[],live=false}={}){
   for(const template of state.templates){
     if(template.deletedAt)continue;
     for(const row of template.exercises||[]){
-      if(row.name&&row.sets?.length)plans.push({...exerciseChoice(row),source:template.name,plan:row.sets});
+      if(row.name&&row.sets?.length)plans.push({...exerciseChoice(row),source:template.name,plan:row.sets,repRange:row.repRange});
     }
   }
   const group=original?.group;
@@ -1347,7 +1484,7 @@ async function importFitSession(ev){
       const normalized=rs.map(r=>headers.map((_,i)=>String(r[i]??'').trim()).join('|')).join('\n');
       const fingerprint=hashString(`${key}\n${normalized}`);
       const existing=state.workouts.find(w=>w.source==='FitSession CSV'&&(w.importIdentity===key||String(w.sourceRef||'').startsWith(`fitsession:${key}:`)));
-      if(existing?.sourceFingerprint===fingerprint){skipped++;continue;}
+      if(existing?.sourceFingerprint===fingerprint||hasTrainingTargets(existing)){skipped++;continue;}
       const [date,time,name]=key.split('|');
       const started=parseFitSessionDate(date,time);
       if(!started){ignoredRows+=rs.length;continue;}
@@ -1361,8 +1498,11 @@ async function importFitSession(ev){
           exMap.set(en,{id:uid(),exerciseId:known?.id||null,name:en,group:known?.group||'Другое',multiplier:multRaw===''?1:multRaw,sets:[]});
         }
         const skippedRaw=idx('ПРОПУЩЕН')>=0?r[idx('ПРОПУЩЕН')]:'';
-        const done=!isSkippedFitSession(skippedRaw);
+        const done=!isSkippedFitSession(skippedRaw)&&r[idx('ВЫПОЛНЕН')]!=='0';
+        const repRange={min:Number(r[idx('ЦЕЛЬ ОТ')]),max:Number(r[idx('ЦЕЛЬ ДО')])};
+        if(repGoal({repRange}))exMap.get(en).repRange=repRange;
         const set={id:uid(),weight:idx('ВЕС КГ')>=0?numOrBlank(r[idx('ВЕС КГ')]):'',reps:numOrBlank(r[idx('ПОВТОРЕНИЯ')]),done};
+        if(r[idx('РАЗМИНКА')]==='1')set.warmup=true;
         exMap.get(en).sets.push(set); setsImported++; if(!done)skippedSets++;
       }
       const sourceRef=`fitsession:${key}:${rs.length}`;
@@ -1411,7 +1551,7 @@ async function syncFitSessionTemplatesFromHistory(){
   let added=0,updated=0,skipped=0,colorIndex=0;
   for(const w of latestByName.values()){
     const identity=fitSessionTemplateIdentity(w.name);
-    const derivedExercises=(w.exercises||[]).map(e=>({id:uid(),exerciseId:e.exerciseId||null,name:e.name,group:e.group||'Другое',multiplier:e.multiplier||1,sets:(e.sets||[]).filter(s=>s.weight!==''||s.reps!=='').map(s=>({id:uid(),weight:s.weight,reps:s.reps}))})).filter(e=>e.sets.length);
+    const derivedExercises=(w.exercises||[]).map(e=>({id:uid(),...(repGoal(e)?{repRange:e.repRange}:{}),exerciseId:e.exerciseId||null,name:e.name,group:e.group||'Другое',multiplier:e.multiplier||1,sets:(e.sets||[]).filter(s=>s.weight!==''||s.reps!=='').map(s=>({id:uid(),weight:s.weight,reps:s.reps,...(s.warmup===true?{warmup:true}:{})}))})).filter(e=>e.sets.length);
     if(!derivedExercises.length){skipped++;continue;}
     const fingerprint=hashString(JSON.stringify(derivedExercises.map(e=>[e.name,e.multiplier,e.sets.map(s=>[s.weight,s.reps])])));
     const existingDerived=state.templates.find(t=>t.source==='FitSession-derived'&&t.importIdentity===identity);
@@ -1420,7 +1560,7 @@ async function syncFitSessionTemplatesFromHistory(){
     // A repeat import must never restore a deleted plan or overwrite manual edits.
     if(existingDerived){
       const shape=(existingDerived.exercises||[]).map(e=>[e.name,e.multiplier,(e.sets||[]).map(s=>[s.weight,s.reps])]);
-      if(existingDerived.deletedAt||existingDerived.sourceFingerprint===fingerprint||
+      if(existingDerived.deletedAt||hasTrainingTargets(existingDerived)||existingDerived.sourceFingerprint===fingerprint||
         existingDerived.sourceFingerprint!==hashString(JSON.stringify(shape))||
         existingDerived.mode!=='normal'||fitSessionTemplateIdentity(existingDerived.name)!==identity){
         skipped++;continue;
@@ -1434,7 +1574,7 @@ async function syncFitSessionTemplatesFromHistory(){
   return {added,updated,skipped};
 }
 function csvEscape(v){const s=String(v??'');return /[;"\n]/.test(s)?`"${s.replace(/"/g,'""')}"`:s}
-function exportHistoryCsv(){const rows=[['ДАТА','ВРЕМЯ','ТРЕНИРОВКА','ДЛИТЕЛЬНОСТЬ С','ЦВЕТ','РЕЖИМ','УПРАЖНЕНИЕ','ВЕС КГ','МНОЖИТЕЛЬ','ПОВТОРЕНИЯ','ВЫПОЛНЕН','ИСТОЧНИК']];[...state.workouts].filter(w=>!w.deletedAt).sort((a,b)=>new Date(a.startedAt)-new Date(b.startedAt)).forEach(w=>{const d=new Date(w.startedAt),date=d.toLocaleDateString('ru-RU'),time=d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});(w.exercises||[]).forEach(e=>(e.sets||[]).forEach(s=>rows.push([date,time,w.name,durationSeconds(w),w.color||'',w.mode||'normal',e.name,s.weight,e.multiplier||1,s.reps,s.done!==false?1:0,w.source||'FitTrack']))) });downloadText(`fittrack-history-${new Date().toISOString().slice(0,10)}.csv`,'\uFEFF'+rows.map(r=>r.map(csvEscape).join(';')).join('\n'),'text/csv;charset=utf-8')}
+function exportHistoryCsv(){const rows=[['ДАТА','ВРЕМЯ','ТРЕНИРОВКА','ДЛИТЕЛЬНОСТЬ С','ЦВЕТ','РЕЖИМ','УПРАЖНЕНИЕ','ВЕС КГ','МНОЖИТЕЛЬ','ПОВТОРЕНИЯ','ВЫПОЛНЕН','ИСТОЧНИК','РАЗМИНКА','ЦЕЛЬ ОТ','ЦЕЛЬ ДО']];[...state.workouts].filter(w=>!w.deletedAt).sort((a,b)=>new Date(a.startedAt)-new Date(b.startedAt)).forEach(w=>{const d=new Date(w.startedAt),date=d.toLocaleDateString('ru-RU'),time=d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});(w.exercises||[]).forEach(e=>(e.sets||[]).forEach(s=>rows.push([date,time,w.name,durationSeconds(w),w.color||'',w.mode||'normal',e.name,s.weight,e.multiplier||1,s.reps,s.done!==false?1:0,w.source||'FitTrack',s.warmup===true?1:0,repGoal(e)?.min??'',repGoal(e)?.max??'']))) });downloadText(`fittrack-history-${new Date().toISOString().slice(0,10)}.csv`,'\uFEFF'+rows.map(r=>r.map(csvEscape).join(';')).join('\n'),'text/csv;charset=utf-8')}
 async function importTemplates(ev){const f=ev.target.files?.[0];if(!f)return;try{const data=JSON.parse(await f.text()),arr=Array.isArray(data)?data:data.templates;if(!Array.isArray(arr))throw new Error('Нет массива templates');let added=0,updated=0;for(const raw of arr){if(!raw||typeof raw!=='object'||!String(raw.name||'').trim())continue;const t=structuredCloneSafe(raw);const existing=t.id?state.templates.find(x=>x.id===t.id):null;t.id=t.id||uid();t.color=t.color||COLORS[0];t.updatedAt=nowIso();t.createdAt=t.createdAt||nowIso();await DB.put('templates',t);existing?updated++:added++;}state.templates=await DB.getAll('templates');await repairExerciseGroups();ev.target.value='';alert(`Шаблоны импортированы. Добавлено: ${added}. Обновлено: ${updated}.`);render()}catch(e){console.error(e);alert(`Некорректный JSON шаблонов. ${e.message||''}`)}}
 function structuredCloneSafe(x){return typeof structuredClone==='function'?structuredClone(x):JSON.parse(JSON.stringify(x))}
 const backupStores=['workouts','templates','programs','customExercises','settings'];
