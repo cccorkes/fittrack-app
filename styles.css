@@ -320,8 +320,6 @@ h1{font-size:24px;line-height:1.1;margin:0;font-weight:700}.subtitle,.muted{colo
 .goal-fields input{font-size:16px;text-align:center;padding:8px;height:44px}
 .goal-error{color:var(--danger);font-size:13px}
 .rep-goal [data-clear-goal]{margin-top:8px;width:100%}
-.load-tip{margin-top:9px;padding:10px 12px;border-radius:12px;background:var(--panel2);color:var(--text);font-size:14px;line-height:1.4}
-.load-tip[hidden]{display:none}
 .exercise-set-body .exercise-set-columns{margin-top:11px}
 .exercise-set-body .exercise-set-number{width:100%;height:44px;border:0;padding:0;color:var(--text-secondary)}
 .exercise-set-body .exercise-set-number.is-warmup{color:var(--accent-text);background:var(--accent-soft);font-weight:750}
