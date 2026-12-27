@@ -115,7 +115,8 @@ const stagePatchBlob='b7c0482029c32ef1a692a9d8914ea607d97c92d1';
 const stagePatchKey='stageTemplateImportV1';
 const weightPatchBlobs=[
   '73233b66659a3c33beed03aacc3c31deedd59a27',
-  '49dc8b3f74b1ee4fb155520b5ccc6fcbdf0617fc'
+  '49dc8b3f74b1ee4fb155520b5ccc6fcbdf0617fc',
+  '3b735449b794bce26c74f14cf5a2ef6177e175d0'
 ];
 const weightPatchKey=blob=>'stageWeights:'+blob;
 const weightPatchStatuses=new Map();
@@ -276,8 +277,8 @@ async function checkStagePatch(){
 function stagePatchText(){
   if(stagePatchStatus==='applied'){
     if(stagePatchPending())return 'Ожидается обновление весов третьей ступени.';
-    if([...weightPatchStatuses.values()].includes('conflict'))return 'Часть весов не обновлена. Проверь дни 3.1–3.3. Изменения на телефоне сохранены.';
-    if(!pendingWeightPatches().length)return 'Веса в днях 3.1–3.3 обновлены.';
+    if([...weightPatchStatuses.values()].includes('conflict'))return 'Часть весов не обновлена. Проверь дни 3.1–3.4. Изменения на телефоне сохранены.';
+    if(!pendingWeightPatches().length)return 'Веса в днях 3.1–3.4 обновлены.';
   }
   if(stagePatchPending())return 'Ожидается обновление третьей ступени. При подключении к сети FitTrack повторит проверку автоматически.';
   if(stagePatchStatus==='applied')return 'Третья ступень обновлена. Заменены 4 шаблона.';
