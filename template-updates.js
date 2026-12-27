@@ -50,7 +50,9 @@ function compareTemplate(template,workout,latest){
     }
     const target=matches[0];
     if(!target){
-      const addition=add(exercise,{type:'exercise',exercise,sets:sets.filter(usable).map(value),replace:-1});
+      const candidates=exercise.replacedExercise?missing.filter(i=>same(planned[i],exercise.replacedExercise)):[];
+      const replace=candidates.length===1?candidates[0]:-1;
+      const addition=add(exercise,{type:'exercise',exercise,sets:sets.filter(usable).map(value),replace});
       order.push({addition,name:exercise.name});
       continue;
     }
@@ -179,7 +181,7 @@ function openTemplateReview(reviews){
       detail=c.sets.map(setText).join(' · ');
       if(review.missing.length){
         extra=`<select data-replace="${id}" aria-label="Добавить или заменить · ${esc(c.exercise.name)}">
-          <option value="-1">Добавить в конец</option>${review.missing.map(i=>`<option value="${i}">Заменить · ${esc(review.template.exercises[i].name)}</option>`).join('')}</select>`;
+          <option value="-1">Добавить в конец</option>${review.missing.map(i=>`<option value="${i}" ${i===c.replace?'selected':''}>Заменить · ${esc(review.template.exercises[i].name)}</option>`).join('')}</select>`;
         title='Включить в шаблон';
       }
     }else if(c.type==='order'){
@@ -232,6 +234,7 @@ function openTemplateReview(reviews){
       const row=rows[+select.dataset.replace];
       const review=reviews.find(r=>r.changes.includes(row));
       for(const o of select.options)o.disabled=+o.value!==-1&&review.changes.some(c=>c!==row&&c.selected&&c.replace===+o.value);
+      if(select.selectedOptions[0]?.disabled){row.replace=-1;select.value='-1'}
     }
   }
   box.onchange=e=>{
@@ -239,8 +242,6 @@ function openTemplateReview(reviews){
     if(el.matches('[data-change]')){
       const row=rows[+el.dataset.change];
       row.selected=el.checked;
-      const select=box.querySelector(`[data-replace="${el.dataset.change}"]`);
-      if(select&&!el.checked){row.replace=-1;select.value='-1'}
     }else if(el.matches('select')){
       const row=rows[+el.dataset.replace];
       row.replace=Number(el.value);

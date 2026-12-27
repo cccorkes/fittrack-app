@@ -2,7 +2,7 @@
 
 if(typeof FitTrackExerciseMapping==='undefined')throw new Error('FitTrack exercise mapping core is unavailable');
 if(typeof FitTrackAnalytics==='undefined')throw new Error('FitTrack analytics core is unavailable');
-const APP_VERSION='0.13.0';
+const APP_VERSION='0.14.0';
 // Entity colors identify individual workouts/templates; they intentionally remain independent from the UI theme.
 const COLORS=['#ff7a00','#5b8cff','#9b6cff','#54b884','#e05672','#d9a441','#3eb7a3','#8b8f98'];
 const THEMES={
@@ -78,7 +78,8 @@ function normalizeExerciseOrder(parent){
   if(hasExplicitOrder)exercises.sort((a,b)=>Number(a.sortOrder)-Number(b.sortOrder));
   let changed=exercises.length!==parent.exercises.length;
   exercises.forEach((exercise,index)=>{const sortOrder=(index+1)*10;if(exercise.sortOrder!==sortOrder){exercise.sortOrder=sortOrder;changed=true}});
-  parent.exercises=exercises;
+  // Keep the live editor's array reference across autosaves.
+  if(changed||exercises.some((e,i)=>parent.exercises[i]!==e))parent.exercises.splice(0,parent.exercises.length,...exercises);
   return changed;
 }
 function appendExercise(parent,exercise){parent.exercises=Array.isArray(parent.exercises)?parent.exercises:[];exercise.sortOrder=(parent.exercises.length+1)*10;parent.exercises.push(exercise)}
@@ -483,6 +484,41 @@ function weightTransfer(sets,previous){
   }
   return {source,undo,eligible,apply,revert};
 }
+function exerciseChoice(row){
+  return {id:row.exerciseId||null,name:row.name,group:row.group||'Другое',multiplier:Number(row.multiplier)===2?2:1};
+}
+
+function sameChoice(row,choice){
+  return !!choice.id&&row.exerciseId===choice.id||stageTemplateName(row.name)===stageTemplateName(choice.name);
+}
+
+function exerciseFromChoice(choice,planned,template){
+  const sets=planned.map(s=>({id:uid(),weight:s.weight??'',reps:s.reps??'',...(!template?{done:false}:{})}));
+  return {id:uid(),exerciseId:choice.id,name:choice.name,group:choice.group,multiplier:choice.multiplier||1,sets};
+}
+
+function exerciseSwap(original,choice,live){
+  const sets=original.sets||[];
+  const completed=live?sets.filter(s=>s.done):[];
+  const remaining=live?sets.filter(s=>!s.done):sets;
+  if((sets.length&&!remaining.length)||sameChoice(original,choice))return null;
+  const planned=choice.plan?.length?choice.plan:remaining.map(s=>({reps:s.reps}));
+  const next=exerciseFromChoice(choice,planned.length?planned:[{}],!live);
+  if(live){
+    next.replacedExercise=original.replacedExercise||{exerciseId:original.exerciseId||null,name:original.name};
+  }
+  const kept=completed.length?{...original,sets:structuredClone(completed)}:null;
+  return {original,kept,next};
+}
+
+function replacementHistory(exercise,live){
+  const workout=live?state.active:{startedAt:nowIso()};
+  const previous=previousExercise(state.workouts,workout,exercise,state.templates);
+  if(previous||!workout.templateId)return previous;
+  const other=previousExercise(state.workouts,{startedAt:workout.startedAt},exercise,state.templates);
+  return other?{...other,other:true}:null;
+}
+
 function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onClose,onDelete}={}){
   const transfers=new Map();
   if(!exercises?.length)return;
@@ -491,15 +527,72 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
   const overlay=document.createElement('div');overlay.className='modal-backdrop exercise-set-backdrop';
   const close=()=>{overlay.remove();onClose?.()};
   const changed=async()=>{await onChange?.()};
+  let undoSwap=null;
+  async function commitSwap(index,remove,rows){
+    const snapshot=exercises.slice();
+    const update=items=>{
+      exercises.splice(0,exercises.length,...items);
+      exercises.forEach((item,i)=>{item.sortOrder=(i+1)*10});
+    };
+    const items=snapshot.slice();
+    items.splice(index,remove,...rows);
+    overlay.inert=true;
+    update(items);
+    try{await changed();return true}
+    catch{
+      update(snapshot);
+      alert('Не удалось сохранить замену. Попробуй ещё раз.');
+      return false;
+    }finally{overlay.inert=false}
+  }
+  function bindSwap(box,exercise){
+    const swap=box.querySelector('[data-swap]');
+    if(swap)swap.onclick=()=>exercisePicker(async choice=>{
+      const change=exerciseSwap(exercise,choice,trackDone);
+      if(!change)return false;
+      const {kept,next}=change;
+      const rows=kept?[kept,next]:[next];
+      if(!await commitSwap(currentIndex,1,rows))return false;
+      if(kept)currentIndex++;
+      undoSwap={...change,initial:JSON.stringify(rows)};
+      draw();
+    },{original:exercise,exercises,live:trackDone});
+    const undo=box.querySelector('[data-swap-undo]');
+    if(undo)undo.onclick=async()=>{
+      const {original,kept,next,initial}=undoSwap;
+      const rows=kept?[kept,next]:[next];
+      if(kept&&kept.sets.some(s=>s.done&&!original.sets.some(old=>old.id===s.id&&old.done))){
+        alert('У исходного упражнения появились новые выполненные подходы. Сначала сними их отметки.');return;
+      }
+      if(trackDone&&next.sets.some(s=>s.done)){
+        alert('Сначала сними отметки с выполненных подходов нового упражнения.');return;
+      }
+      if(JSON.stringify(rows)!==initial&&!confirm('Отменить замену и изменения подходов после неё?'))return;
+      const start=currentIndex-(kept?1:0);
+      if(!await commitSwap(start,rows.length,[original]))return;
+      currentIndex=start;
+      undoSwap=null;
+      draw();
+    };
+  }
+  function swapControls(exercise){
+    if(isReadOnly||trackDone&&state.active.editingWorkoutId)return '';
+    const done=trackDone?exercise.sets.filter(s=>s.done).length:0;
+    const allDone=done&&done===exercise.sets.length;
+    const undo=undoSwap?.next===exercise?`<div class="swap-undo"><span>Вместо «${esc(undoSwap.original.name)}»</span><button data-swap-undo>Отменить замену</button></div>`:'';
+    if(allDone)return undo;
+    return `${undo}<button data-swap class="btn full swap-button">${done?'Заменить оставшиеся подходы':'Заменить упражнение'}</button>`;
+  }
   const addSet=async exercise=>{const previous=exercise.sets?.[exercise.sets.length-1]||{};exercise.sets=exercise.sets||[];exercise.sets.push({id:uid(),weight:previous.weight??'',reps:previous.reps??'',done:false});await changed();draw()};
   const navigate=delta=>{const next=currentIndex+delta;if(next<0||next>=exercises.length)return;currentIndex=next;draw()};
   const draw=()=>{
     const exercise=exercises[currentIndex];
     const sets=exercise.sets??=[];
     for(const set of sets)if(!set.id)set.id=uid();
-    if(trackDone&&!state.active?.editingWorkoutId&&!transfers.has(exercise)){
-      const previous=previousExercise(state.workouts,state.active,exercise,state.templates);
-      transfers.set(exercise,previous?{...weightTransfer(sets,previous),time:previous.time}:null);
+    const swapped=exercise.replacedExercise||undoSwap?.next===exercise;
+    if((trackDone&&!state.active?.editingWorkoutId||mode==='template'&&swapped)&&!transfers.has(exercise)){
+      const previous=swapped?replacementHistory(exercise,trackDone):previousExercise(state.workouts,state.active,exercise,state.templates);
+      transfers.set(exercise,previous?{...weightTransfer(sets,previous),time:previous.time,other:previous.other}:null);
     }
     const transfer=transfers.get(exercise);
     const previousCell=set=>{
@@ -507,7 +600,7 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
       const old=transfer.source.get(set);
       return `<span class="previous-set">${old?`${esc(old.weight)} × ${esc(old.reps)}`:'—'}</span>`;
     };
-    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}"><span class="exercise-set-number">${i+1}</span>${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${transfer?`<div class="previous-date">Прошлая тренировка · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
+    overlay.innerHTML=`<div class="modal exercise-set-modal ${transfer?'with-previous':''}"><div class="exercise-set-body"><div class="exercise-set-titlebar"><button class="icon-btn exercise-set-close" data-set-editor-close aria-label="Закрыть">⌄</button><div class="exercise-set-heading"><h2>${esc(exercise.name)}</h2><div class="exercise-set-group">${esc(exercise.group||'Упражнение')}${exercise.multiplier===2?' · объём ×2':''}</div></div><span class="exercise-set-count">${currentIndex+1}/${exercises.length}</span></div><div class="exercise-set-columns ${layout}"><span>#</span>${transfer?'<span>В прошлый<br>раз</span>':''}<span>КГ</span><span>ПОВТ.</span>${trackDone?'<span>✓</span>':isReadOnly?'<span>СТАТУС</span>':''}${editable?'<span></span>':''}</div><div class="exercise-set-list">${sets.length?sets.map((set,i)=>`<div class="exercise-set-row ${layout} ${trackDone&&set.done?'done':''} ${isReadOnly&&set.done===false?'incomplete':''}"><span class="exercise-set-number">${i+1}</span>${previousCell(set)}<input class="${transfer?.undo.has(set)?'weight-copied':''}" type="number" inputmode="decimal" step="0.5" value="${set.weight??''}" data-editor-field="weight" data-editor-sid="${set.id}" aria-label="Вес, подход ${i+1}" ${editable?'':'disabled'}><input type="number" inputmode="numeric" step="1" value="${set.reps??''}" data-editor-field="reps" data-editor-sid="${set.id}" aria-label="Повторения, подход ${i+1}" ${editable?'':'disabled'}>${trackDone?`<button class="check ${set.done?'on':''}" data-editor-toggle="${set.id}" aria-label="${set.done?'Снять выполнение':'Отметить выполненным'}, подход ${i+1}">✓</button>`:isReadOnly?`<span class="history-set-status ${set.done===false?'incomplete':''}">${set.done===false?'Не выполнен':'✓'}</span>`:''}${editable?`<button class="exercise-set-remove" data-editor-remove="${set.id}" aria-label="Удалить подход ${i+1}" ${sets.length<=1?'disabled':''}>−</button>`:''}</div>`).join(''):'<div class="empty exercise-set-empty">Нет подходов</div>'}</div>${transfer?`<div class="previous-date">${transfer.other?'Из другой тренировки':'Прошлая тренировка'} · ${fmtDate(transfer.time)}</div><div class="weight-actions" aria-live="polite"></div>`:''}${swapControls(exercise)}${onDelete?'<button class="btn danger full exercise-delete" data-editor-delete-exercise>Удалить упражнение</button>':''}</div><div class="exercise-set-toolbar"><button class="exercise-toolbar-button" data-editor-previous aria-label="Предыдущее упражнение" ${currentIndex===0?'disabled':''}>‹</button><button class="exercise-toolbar-button" data-editor-add aria-label="Дублировать последний подход" ${editable?'':'disabled'}>+</button><button class="exercise-toolbar-close" data-set-editor-done aria-label="Закрыть редактор">⌄</button><button class="exercise-toolbar-button exercise-toolbar-next" data-editor-next aria-label="Следующее упражнение" ${currentIndex===exercises.length-1?'disabled':''}>›</button></div></div>`;
     const modalEl=overlay.querySelector('.exercise-set-modal');
     const updateWeightActions=()=>{
       if(!transfer)return;
@@ -522,6 +615,7 @@ function openExerciseSetEditor(exercises,exerciseId,{mode='workout',onChange,onC
       };
     };
     updateWeightActions();
+    bindSwap(modalEl,exercise);
     modalEl.querySelector('[data-set-editor-close]').onclick=close;modalEl.querySelector('[data-set-editor-done]').onclick=close;
     modalEl.querySelector('[data-editor-previous]').onclick=()=>navigate(-1);modalEl.querySelector('[data-editor-next]').onclick=()=>navigate(1);
     modalEl.querySelector('[data-editor-add]').onclick=()=>editable&&addSet(exercise);
@@ -548,7 +642,7 @@ function bindWorkout(){
   bindExerciseReorder(app.querySelector('#workoutExerciseList'),state.active.exercises,async()=>{await saveActive();render()});
   app.querySelectorAll('[data-open-workout-exercise]').forEach(button=>button.onclick=()=>{const ex=state.active.exercises.find(x=>x.id===button.dataset.openWorkoutExercise);if(!ex)return;openExerciseSetEditor(state.active.exercises,ex.id,{mode:'workout',onChange:async()=>{await saveActive();refreshWorkoutNumbers()},onClose:render,onDelete:async current=>{state.active.exercises=state.active.exercises.filter(x=>x.id!==current.id);await saveActive()}})});
   app.querySelectorAll('[data-action="remove-exercise"]').forEach(b=>b.onclick=async()=>{if(confirm('Удалить упражнение из тренировки?')){state.active.exercises=state.active.exercises.filter(x=>x.id!==b.dataset.eid);await saveActive();render()}});
-  app.querySelector('[data-action="add-exercise"]').onclick=()=>exercisePicker(async ex=>{appendExercise(state.active,{id:uid(),exerciseId:ex.id,name:ex.name,group:ex.group,multiplier:ex.multiplier||1,sets:[{id:uid(),weight:'',reps:'',done:false},{id:uid(),weight:'',reps:'',done:false},{id:uid(),weight:'',reps:'',done:false}]});await saveActive();render()});
+  app.querySelector('[data-action="add-exercise"]').onclick=()=>exercisePicker(async ex=>{appendExercise(state.active,exerciseFromChoice(ex,ex.plan||[{},{},{}],false));await saveActive();render()});
   app.querySelector('[data-action="finish"]').onclick=finishWorkout;
   const discard=async confirmed=>{const editing=!!state.active.editingWorkoutId;if(!confirmed&&!confirm(editing?'Отменить редактирование? Изменения не сохранятся.':'Удалить незавершённую тренировку?'))return false;await clearActive();state.screen='diary';render();return true};
   app.querySelector('[data-action="discard"]').onclick=()=>discard();
@@ -606,7 +700,7 @@ function templateEditor(existing=null,{fromProgram=false,onReturn,copy=null}={})
     <div class="field"><label>Название</label><input id="tName" value="${esc(t.name)}"></div><div class="field"><label>Цвет</label><div class="color-row">${COLORS.map(c=>`<button class="color-dot ${c===t.color?'selected':''}" style="background:${c}" data-color="${c}" aria-label="Цвет"></button>`).join('')}</div></div><div class="field"><label>Тип</label><select id="tMode"><option value="normal" ${t.mode==='normal'?'selected':''}>Обычная</option><option value="circuit" ${t.mode==='circuit'?'selected':''}>Круговая</option></select></div><div id="circuitFields" class="stack ${t.mode==='circuit'?'':'hidden'}"><div class="field"><label>Количество кругов</label><input id="tRounds" type="number" min="1" value="${t.rounds||4}"></div><div class="field"><label>Отдых после круга, сек</label><input id="tRest" type="number" min="0" value="${t.roundRestSeconds??120}"></div></div><div><div class="group-title">Упражнения</div><div id="tExercises" class="stack">${t.exercises.map((e,i)=>compactExerciseRow(e,i,'template')).join('')}</div><button class="btn full" data-modal-action="add-template-ex">+ Добавить упражнение</button></div><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Сохранить</button></div>${existing&&!fromProgram?'<button class="btn danger full" data-modal-action="delete">Удалить шаблон</button>':''}</div>`,m=>{
   bindSwipeDownClose(m.querySelector('[data-editor-close-handle]'),()=>close());
     let color=t.color;const mode=m.querySelector('#tMode');const redrawCircuit=()=>m.querySelector('#circuitFields').classList.toggle('hidden',mode.value!=='circuit');mode.onchange=redrawCircuit;m.querySelectorAll('[data-color]').forEach(b=>b.onclick=()=>{color=b.dataset.color;m.querySelectorAll('[data-color]').forEach(x=>x.classList.toggle('selected',x===b))});
-    m.querySelector('[data-modal-action="cancel"]').onclick=()=>close();m.querySelector('[data-modal-action="add-template-ex"]').onclick=()=>exercisePicker(ex=>{appendExercise(t,{id:uid(),exerciseId:ex.id,name:ex.name,group:ex.group,multiplier:ex.multiplier||1,sets:[{id:uid(),weight:'',reps:10},{id:uid(),weight:'',reps:10},{id:uid(),weight:'',reps:10}]});closeTopPickerOnly();renderTemplateExerciseRows(m,t)});
+    m.querySelector('[data-modal-action="cancel"]').onclick=()=>close();m.querySelector('[data-modal-action="add-template-ex"]').onclick=()=>exercisePicker(ex=>{appendExercise(t,exerciseFromChoice(ex,ex.plan||[{reps:10},{reps:10},{reps:10}],true));renderTemplateExerciseRows(m,t)});
     bindTemplateRows(m,t);
     m.querySelector('[data-modal-action="save"]').onclick=async()=>{t.name=m.querySelector('#tName').value.trim()||'Шаблон';t.color=color;t.mode=mode.value;t.rounds=Number(m.querySelector('#tRounds')?.value)||4;t.roundRestSeconds=Number(m.querySelector('#tRest')?.value??120);
       normalizeExerciseOrder(t);
@@ -1060,32 +1154,132 @@ function programEditor(existing=null){
   draw();
 }
 
-function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Библиотека','');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||x.name.toLowerCase().includes(q))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=customExerciseEditor}
-function customExerciseEditor(){modal(`<h2>Своё упражнение</h2><div class="stack"><div class="field"><label>Название</label><input id="ceName"></div><div class="field"><label>Группа мышц</label><select id="ceGroup">${GROUPS.map(g=>`<option>${g}</option>`).join('')}</select></div><div class="field"><label>Множитель объёма</label><select id="ceMult"><option value="1">×1</option><option value="2">×2 — две гантели</option></select></div><div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">Создать</button></div></div>`,m=>{m.querySelector('[data-modal-action="cancel"]').onclick=closeModal;m.querySelector('[data-modal-action="save"]').onclick=async()=>{const name=m.querySelector('#ceName').value.trim();if(!name)return alert('Введите название');const ex={id:'custom:'+uid(),name,group:m.querySelector('#ceGroup').value,multiplier:Number(m.querySelector('#ceMult').value),createdAt:nowIso()};await DB.put('customExercises',ex);state.customExercises=await DB.getAll('customExercises');await repairExerciseGroups();closeModal();render()}})}
+function renderExercises(){app.innerHTML=shell(`${sectionInfo('exercises')}<button class="btn full" data-action="new-custom-ex">+ Своё упражнение</button><div class="field" style="margin-top:12px"><label>Поиск</label><input id="exSearch" placeholder="Название упражнения"></div><div class="field" style="margin-top:9px"><label>Группа</label><select id="exGroup"><option value="">Все группы</option>${[...new Set(allExercises().map(x=>x.group))].sort().map(g=>`<option>${esc(g)}</option>`).join('')}</select></div><div class="status-line" style="margin:10px 2px" id="exCount"></div><div class="card" id="exList"></div>`,'Библиотека','');const search=app.querySelector('#exSearch'),group=app.querySelector('#exGroup'),list=app.querySelector('#exList'),count=app.querySelector('#exCount');const draw=()=>{const q=search.value.toLowerCase().trim(),g=group.value;const xs=allExercises().filter(x=>(!q||x.name.toLowerCase().includes(q))&&(!g||x.group===g));count.textContent=`${xs.length} упражнений`;list.innerHTML=xs.slice(0,120).map(x=>`<div class="list-item"><div><div>${esc(x.name)}</div><div class="subtitle">${esc(x.group)}</div></div><span class="chip">${x.builtin?'Встроенное':'Моё'}</span></div>`).join('')+(xs.length>120?`<div class="empty">Уточни поиск, чтобы увидеть остальные ${xs.length-120}</div>`:'')};search.oninput=draw;group.onchange=draw;draw();app.querySelector('[data-action="new-custom-ex"]').onclick=()=>customExerciseEditor()}
+function customExerciseEditor({name='',group='',onCreated}={}){
+  const dialog=modal(`<h2>Своё упражнение</h2><div class="stack">
+    <div class="field"><label for="ceName">Название</label><input id="ceName" value="${esc(name)}"></div>
+    <div class="field"><label for="ceGroup">Группа мышц</label><select id="ceGroup">${GROUPS.map(g=>`<option ${g===group?'selected':''}>${esc(g)}</option>`).join('')}</select></div>
+    <div class="field"><label for="ceMult">Множитель объёма</label><select id="ceMult"><option value="1">×1</option><option value="2">×2 — две гантели</option></select></div>
+    <div class="modal-actions"><button class="btn" data-modal-action="cancel">Отмена</button><button class="btn primary" data-modal-action="save">${onCreated?'Создать и выбрать':'Создать'}</button></div></div>`,m=>{
+    m.querySelector('[data-modal-action="cancel"]').onclick=()=>dialog.remove();
+    m.querySelector('[data-modal-action="save"]').onclick=async()=>{
+      const name=m.querySelector('#ceName').value.trim();
+      if(!name)return alert('Введите название');
+      if(allExercises().some(e=>stageTemplateName(e.name)===stageTemplateName(name)))return alert('Это упражнение уже есть в библиотеке. Выбери его в поиске.');
+      const ex={id:'custom:'+uid(),name,group:m.querySelector('#ceGroup').value,multiplier:Number(m.querySelector('#ceMult').value),createdAt:nowIso()};
+      dialog.inert=true;
+      try{
+        await DB.put('customExercises',ex);
+        state.customExercises=await DB.getAll('customExercises');
+      }catch{dialog.inert=false;alert('Не удалось сохранить упражнение.');return}
+      dialog.remove();
+      if(onCreated)await onCreated(ex);
+      else{await repairExerciseGroups();render()}
+    };
+  },'custom-editor');
+  return dialog;
+}
 
-function exercisePicker(onPick){
+function exercisePicker(onPick,{original=null,exercises=[],live=false}={}){
   activeExercisePicker?.close();
   const overlay=document.createElement('div'),historyEntry={fittrackModal:'exercisePicker',id:uid()};
-  let closed=false;
+  let closed=false,custom=null;
+  const viewport=window.visualViewport;
+  function fitKeyboard(){
+    const compact=viewport&&viewport.height<window.innerHeight-100;
+    overlay.classList.toggle('pick-keyboard',!!compact);
+    overlay.style.height=compact?viewport.height+'px':'';
+    overlay.style.top=compact?viewport.offsetTop+'px':'';
+  }
   const close=(fromHistory=false)=>{
     if(closed)return;
     closed=true;
     if(activeExercisePicker?.id===historyEntry.id)activeExercisePicker=null;
+    viewport?.removeEventListener('resize',fitKeyboard);
+    viewport?.removeEventListener('scroll',fitKeyboard);
+    custom?.remove();
     overlay.remove();
     if(!fromHistory&&history.state?.fittrackModal==='exercisePicker'&&history.state.id===historyEntry.id)history.back();
   };
   activeExercisePicker={id:historyEntry.id,close,closeFromHistory:()=>close(true)};
   history.pushState(historyEntry,'',location.href);
+  const recent=new Map(),plans=[];
+  const key=ex=>stageTemplateName(ex.name)+'|'+Number(ex.multiplier||1);
+  for(const w of state.workouts){
+    const time=Date.parse(w.completedAt);
+    if(w.deletedAt||!Number.isFinite(time))continue;
+    for(const row of w.exercises||[]){
+      if(!row.name||recent.get(key(row))?.time>=time)continue;
+      const sets=(row.sets||[]).filter(s=>s?.done!==false&&Number(s?.reps)>0);
+      if(sets.length)recent.set(key(row),{...exerciseChoice(row),time,sets});
+    }
+  }
+  for(const template of state.templates){
+    if(template.deletedAt)continue;
+    for(const row of template.exercises||[]){
+      if(row.name&&row.sets?.length)plans.push({...exerciseChoice(row),source:template.name,plan:row.sets});
+    }
+  }
+  const group=original?.group;
+  let tab='all';
+  const partial=live&&original?.sets.some(s=>s.done);
   overlay.className='modal-backdrop picker';
-  overlay.innerHTML=`<div class="modal picker-modal" role="dialog" aria-modal="true" aria-labelledby="pickerTitle"><div class="picker-header"><button class="btn small picker-back" data-pick-close aria-label="Вернуться к тренировке">‹ Назад</button><h2 id="pickerTitle">Добавить упражнение</h2></div><div class="field"><label>Поиск</label><input id="pickSearch" autofocus></div><div class="card picker-list" id="pickList"></div></div>`;
+  overlay.innerHTML=`<div class="modal picker-modal" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
+    <div class="picker-header"><button class="btn small picker-back" data-pick-close>‹ Назад</button>
+    <h2 id="pickerTitle">${original?'Заменить упражнение':'Добавить упражнение'}</h2></div>
+    ${original?`<div class="pick-origin">${esc(original.name)}</div>`:''}
+    <input type="search" id="pickSearch" placeholder="Поиск упражнения" aria-label="Поиск упражнения">
+    <div class="library-tabs pick-tabs"><button data-tab="all">Все</button><button data-tab="recent">Недавние</button><button data-tab="plan">Из шаблонов</button></div>
+    <select aria-label="Группа мышц" id="pickGroup"><option value="">Все группы</option>${[...new Set([...GROUPS,...plans.map(e=>e.group),...Array.from(recent.values(),e=>e.group)])].map(g=>`<option>${esc(g)}</option>`).join('')}</select>
+    <div class="pick-note"></div>
+    <div class="card picker-list" id="pickList"></div>
+    <button class="btn full" data-pick-new>＋ Своё упражнение</button></div>`;
   document.body.appendChild(overlay);
-  const draw=()=>{const q=overlay.querySelector('#pickSearch').value.toLowerCase().trim();const xs=allExercises().filter(x=>!q||x.name.toLowerCase().includes(q)).slice(0,70);overlay.querySelector('#pickList').innerHTML=xs.map(x=>`<button class="list-item" style="width:100%;background:transparent;color:inherit;border:0;text-align:left" data-pick="${x.id}"><span><span style="display:block">${esc(x.name)}</span><span class="subtitle">${esc(x.group)}</span></span><span>+</span></button>`).join('');overlay.querySelectorAll('[data-pick]').forEach(button=>button.onclick=async()=>{const ex=allExercises().find(x=>x.id===button.dataset.pick);if(!ex)return;await onPick(ex);close()})};
-  overlay.querySelector('#pickSearch').oninput=draw;
+  viewport?.addEventListener('resize',fitKeyboard);
+  viewport?.addEventListener('scroll',fitKeyboard);
+  fitKeyboard();
+  const search=overlay.querySelector('#pickSearch'),filter=overlay.querySelector('#pickGroup'),list=overlay.querySelector('#pickList');
+  async function pick(choice){
+    if(overlay.inert||closed)return;
+    overlay.inert=true;
+    try{if(await onPick(choice)!==false)close()}
+    finally{overlay.inert=false}
+  }
+  function draw(){
+    const terms=stageTemplateName(search.value).split(' ');
+    const source=tab==='plan'?plans:tab==='recent'?[...recent.values()].sort((a,b)=>b.time-a.time):allExercises();
+    const choices=source.filter(ex=>(!original||!sameChoice(original,ex))&&(!filter.value||filter.value===ex.group)
+      &&terms.every(word=>stageTemplateName(ex.name+' '+(ex.source||'')).includes(word)));
+    if(tab==='all'&&original){
+      const rank=ex=>(ex.group===group?2:0)+(recent.has(key(ex))?1:0);
+      choices.sort((a,b)=>rank(b)-rank(a));
+    }
+    overlay.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(tab===b.dataset.tab)));
+    overlay.querySelector('.pick-note').textContent=(partial?'Выполненные подходы останутся у исходного упражнения. ':'')+
+      (tab==='plan'?'Скопируются все подходы с весами и повторами из шаблона.':
+        original?'Сохранятся повторы. Вес можно выбрать после замены.':'');
+    list.innerHTML=choices.map((ex,i)=>{
+      const old=recent.get(key(ex));
+      const summary=ex.plan?exerciseSetsSummary({sets:ex.plan}):old?exerciseSetsSummary(old):'';
+      const duplicate=original&&exercises.some(e=>sameChoice(e,ex));
+      return `<button class="list-item" data-pick="${i}" ${duplicate?'disabled':''}>
+        <span class="grow"><strong>${esc(ex.name)}</strong>
+        <small>${esc(ex.source||ex.group)}${ex.multiplier===2?' · ×2':''}${duplicate?' · Уже добавлено':''}</small>
+        ${summary?`<small class="pick-stats">${ex.plan?'':fmtAnalyticsDate(old.time)+' · '}${esc(summary)}</small>`:''}</span>
+        <span aria-hidden="true">${duplicate?'✓':original?'›':'＋'}</span></button>`;
+    }).join('')||'<div class="empty">Нет подходящих упражнений</div>';
+    list.scrollTop=0;
+    list.querySelectorAll('button').forEach(button=>button.onclick=()=>pick(choices[+button.dataset.pick]));
+  }
+  search.oninput=filter.onchange=draw;
+  overlay.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;draw()});
+  overlay.querySelector('[data-pick-new]').onclick=()=>{
+    custom=customExerciseEditor({name:search.value,group:filter.value||group,onCreated:async ex=>{draw();await pick(ex)}});
+  };
   overlay.querySelector('[data-pick-close]').onclick=()=>close();
   overlay.addEventListener('click',event=>{if(event.target===overlay)close()});
   draw();
 }
-function closeTopPickerOnly(){document.querySelector('.picker')?.remove()}
 
 function renderSettings(){
   const backupCard=`<section class="card stack">

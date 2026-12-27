@@ -276,3 +276,33 @@ h1{font-size:24px;line-height:1.1;margin:0;font-weight:700}.subtitle,.muted{colo
 .tu-footer{display:grid;grid-template-columns:2fr 3fr;gap:8px;padding-top:12px}
 .tu-footer button{font-size:15px;min-height:46px;padding-inline:5px}
 .tu-footer button:disabled{opacity:.42}
+
+/* Exercise selection and in-place swaps */
+.swap-button{margin-top:14px;min-height:46px;color:var(--accent-text)}
+.swap-undo{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding:2px 10px;background:var(--ok-bg);border-radius:12px;color:var(--ok);font-size:13px;overflow-wrap:anywhere}
+.swap-undo button{min-height:44px;background:transparent;color:var(--text);font-weight:650;border:0}
+.with-previous .exercise-set-columns.template,.with-previous .exercise-set-row.template{grid-template-columns:24px minmax(70px,1.3fr) repeat(2,minmax(0,1fr)) 44px}
+.custom-editor{z-index:65}
+.picker-modal .picker-header{margin-bottom:8px}
+.picker-modal .picker-header h2{font-size:18px}
+.pick-origin{color:var(--accent-text);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:10px}
+.picker-modal input,.picker-modal select,.custom-editor input,.custom-editor select{font-size:16px;min-height:44px}
+.picker-modal .pick-tabs{margin:8px 0}
+.pick-tabs button{font-size:13px;padding:0 4px;flex:auto}
+.pick-note{font-size:13px;line-height:1.35;color:var(--muted);margin-top:8px}
+.pick-note:empty{display:none}
+.picker-modal .picker-list{padding:0 12px;overscroll-behavior:contain}
+.picker-list button{border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;width:100%;text-align:left;overflow-wrap:anywhere}
+.picker-list button:disabled{opacity:.55}
+.picker-list strong{font-size:15px}
+.picker-list small{display:block;color:var(--muted);margin-top:3px;font-size:12px}
+.picker-list .pick-stats{color:var(--accent-text);line-height:1.4}
+[data-pick-new]{margin-top:10px;min-height:44px}
+.pick-keyboard .picker-modal{height:100%;max-height:100%;padding-block:8px;margin:0}
+.pick-keyboard .pick-note,.pick-keyboard .pick-origin,.pick-keyboard #pickGroup{display:none}
+.pick-keyboard .pick-tabs{margin-bottom:0}
+.picker-modal input[type=search]{appearance:none;-webkit-appearance:none}
+@media(max-height:560px){
+  .picker-modal .pick-note,.picker-modal .pick-origin{display:none}
+  .picker-modal{padding-block:6px;max-height:98dvh;height:98dvh}
+}
