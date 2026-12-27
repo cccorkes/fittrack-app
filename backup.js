@@ -29,12 +29,12 @@ function showBackupStatus(){
 }
 
 async function startBackups(){
-  const [config,revision,patch,weights]=await Promise.all([
+  const [config,revision,patch,...weights]=await Promise.all([
     DB.get('settings','githubBackup'), DB.get('settings','backupRevision'),DB.get('settings',stagePatchKey),
-    DB.get('settings',weightPatchKey)
+    ...weightPatchBlobs.map(blob=>DB.get('settings',weightPatchKey(blob)))
   ]);
   stagePatchStatus=patch?.value.status;
-  weightPatchStatus=weights?.value.status;
+  weights.forEach((marker,i)=>weightPatchStatuses.set(weightPatchBlobs[i],marker?.value.status));
   backupConnection=config?.value;
   pendingBackup=!!backupConnection&&(!backupConnection.sha||backupConnection.revision!==revision?.value);
   if(stagePatchStatus==='applied'&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&backupConnection.sha){
@@ -113,12 +113,17 @@ async function alignWorkingWeights(reverse){
 // Only reviewed, immutable blobs from the owner's private repository are eligible.
 const stagePatchBlob='b7c0482029c32ef1a692a9d8914ea607d97c92d1';
 const stagePatchKey='stageTemplateImportV1';
-const weightPatchBlob='73233b66659a3c33beed03aacc3c31deedd59a27';
-const weightPatchKey='stageWeights:'+weightPatchBlob;
-let stagePatchStatus='',weightPatchStatus='',checkingStagePatch=false,stagePatchRetry;
+const weightPatchBlobs=[
+  '73233b66659a3c33beed03aacc3c31deedd59a27',
+  '49dc8b3f74b1ee4fb155520b5ccc6fcbdf0617fc'
+];
+const weightPatchKey=blob=>'stageWeights:'+blob;
+const weightPatchStatuses=new Map();
+const pendingWeightPatches=()=>weightPatchBlobs.filter(blob=>!weightPatchStatuses.get(blob));
+let stagePatchStatus='',checkingStagePatch=false,stagePatchRetry;
 
 function stagePatchPending(){
-  const pending=!stagePatchStatus||(stagePatchStatus==='applied'&&!weightPatchStatus);
+  const pending=!stagePatchStatus||(stagePatchStatus==='applied'&&pendingWeightPatches().length>0);
   return pending&&backupConnection?.owner?.toLowerCase()==='cccorkes'&&
     !!backupConnection.sha&&!!backupConnection.repoId;
 }
@@ -147,7 +152,7 @@ function stagePatchMatches(patch,programs,current){
 }
 
 // Work on the transaction's fresh copies. A conflicting prescription skips
-// that exercise only. Never copy a workout's repetitions or warm-up values.
+// the affected set role. Only explicit warm-up edits may touch a warm-up.
 function stageWeightChanges(patch,programs,rows){
   const updated=new Set(),before=[];
   if(!stageReferencesMatch(patch,programs,patch.templateIds))return {status:'conflict',updated:[],before};
@@ -155,7 +160,7 @@ function stageWeightChanges(patch,programs,rows){
   for(const edit of patch.edits){
     const template=rows.find(t=>t.id===edit.templateId&&!t.deletedAt);
     const matches=template?.exercises.filter(e=>e.id===edit.exerciseId&&e.name===edit.name);
-    const sets=matches?.length===1?matches[0].sets.filter(s=>!s.warmup):[];
+    const sets=matches?.length===1?matches[0].sets.filter(s=>(s.warmup===true)===(edit.warmup===true)):[];
     if(!patch.templateIds.includes(edit.templateId)||sets.length!==edit.sets.length||!sets.every((s,i)=>{
       const {id,reps,weight,next}=edit.sets[i];
       return s.id===id&&s.reps===reps&&(next===undefined||
@@ -175,7 +180,7 @@ function stageWeightChanges(patch,programs,rows){
   return {status:skipped?'conflict':'applied',updated:[...updated],before};
 }
 
-function changeStageTemplates(patch,connection,weightsOnly=false){
+function changeStageTemplates(patch,connection,weightBlob=null){
   const undo=!patch;
   const tx=DB.db.transaction(['templates','programs','settings'],'readwrite');
   const settings=tx.objectStore('settings'),templates=tx.objectStore('templates');
@@ -184,12 +189,12 @@ function changeStageTemplates(patch,connection,weightsOnly=false){
     tx.onabort=()=>reject(tx.error||new Error('Шаблоны не изменены.'));
     tx.oncomplete=()=>resolve(result);
     const marker=settings.get(stagePatchKey),config=settings.get('githubBackup');
-    const weights=weightsOnly?settings.get(weightPatchKey):null;
+    const weights=weightBlob?settings.get(weightPatchKey(weightBlob)):null;
     const active=settings.get('activeWorkout'),programs=tx.objectStore('programs').getAll();
     const rows=templates.getAll();
     rows.onsuccess=()=>{
       const saved=marker.result?.value;
-      if(weightsOnly){
+      if(weightBlob){
         if(saved?.status!=='applied')return;
         if(weights.result){
           result={weightStatus:weights.result.value.status,updated:rows.result.filter(t=>patch.templateIds.includes(t.id))};
@@ -201,7 +206,7 @@ function changeStageTemplates(patch,connection,weightsOnly=false){
         const {status,updated,before}=stageWeightChanges(patch,programs.result,rows.result);
         const updatedAt=nowIso();
         for(const row of updated){row.updatedAt=updatedAt;templates.put(row)}
-        settings.put({id:weightPatchKey,value:{status,before}});
+        settings.put({id:weightPatchKey(weightBlob),value:{status,before}});
         if(updated.length)markBackupChange(tx);
         result={weightStatus:status,updated};
         return;
@@ -234,14 +239,14 @@ function changeStageTemplates(patch,connection,weightsOnly=false){
   });
 }
 
-function showStagePatch(result){
-  if(result.weightStatus)weightPatchStatus=result.weightStatus;
+function showStagePatch(result,weightBlob=null){
+  if(result.weightStatus)weightPatchStatuses.set(weightBlob,result.weightStatus);
   else stagePatchStatus=result.status;
   if(result.updated){
     state.templates=state.templates.map(t=>result.updated.find(row=>row.id===t.id)||t);
     refreshUnresolvedExerciseGroups();
   }
-  if(state.screen==='diary')warmupNotices.push(stagePatchText());
+  if(state.screen==='diary'&&!stagePatchPending())warmupNotices.push(stagePatchText());
   if(['settings','diary','programs','templates'].includes(state.screen)&&!document.querySelector('.modal-backdrop'))render();
 }
 
@@ -252,11 +257,14 @@ async function checkStagePatch(){
   clearTimeout(stagePatchRetry);
   try{
     const repo=await privateRepository(connection);
-    const weightsOnly=stagePatchStatus==='applied';
-    const patch=await githubRequest(connection.token,repo+'/git/blobs/'+(weightsOnly?weightPatchBlob:stagePatchBlob),null,true);
-    if(backupConnection?.repoId!==connection.repoId)return;
-    const result=await changeStageTemplates(patch,connection,weightsOnly);
-    if(result)showStagePatch(result);
+    const blobs=stagePatchStatus==='applied'?pendingWeightPatches():[stagePatchBlob];
+    for(const blob of blobs){
+      const patch=await githubRequest(connection.token,repo+'/git/blobs/'+blob,null,true);
+      if(backupConnection?.repoId!==connection.repoId)return;
+      const weightBlob=blob===stagePatchBlob?null:blob;
+      const result=await changeStageTemplates(patch,connection,weightBlob);
+      if(result)showStagePatch(result,weightBlob);
+    }
   }catch{
     // Keep the phone usable offline and retry without interfering with automatic backups.
   }finally{
@@ -267,9 +275,9 @@ async function checkStagePatch(){
 
 function stagePatchText(){
   if(stagePatchStatus==='applied'){
-    if(stagePatchPending())return 'Ожидается обновление рабочих весов третьей ступени.';
-    if(weightPatchStatus==='applied')return 'Рабочие веса в днях 3.1–3.3 обновлены.';
-    if(weightPatchStatus==='conflict')return 'Часть весов не обновлена. Проверь дни 3.1–3.3. Изменения на телефоне сохранены.';
+    if(stagePatchPending())return 'Ожидается обновление весов третьей ступени.';
+    if([...weightPatchStatuses.values()].includes('conflict'))return 'Часть весов не обновлена. Проверь дни 3.1–3.3. Изменения на телефоне сохранены.';
+    if(!pendingWeightPatches().length)return 'Веса в днях 3.1–3.3 обновлены.';
   }
   if(stagePatchPending())return 'Ожидается обновление третьей ступени. При подключении к сети FitTrack повторит проверку автоматически.';
   if(stagePatchStatus==='applied')return 'Третья ступень обновлена. Заменены 4 шаблона.';

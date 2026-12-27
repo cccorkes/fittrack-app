@@ -1,7 +1,7 @@
-const CACHE='fittrack-app-v0.15.10-87c4295f';
+const CACHE='fittrack-app-v0.15.11-52aef7f0';
 const ASSETS=[
-  './','./index.html','./styles.css?v=0.15.10','./exercise-mapping.js?v=0.15.10',
-  './analytics.js?v=0.15.10','./backup.js?v=0.15.10','./template-updates.js?v=0.15.10','./app.js?v=0.15.10','./manifest.webmanifest',
+  './','./index.html','./styles.css?v=0.15.11','./exercise-mapping.js?v=0.15.11',
+  './analytics.js?v=0.15.11','./backup.js?v=0.15.11','./template-updates.js?v=0.15.11','./app.js?v=0.15.11','./manifest.webmanifest',
   './icons/icon-192.png','./icons/icon-512.png'
 ];
 const assetUrls=new Set(ASSETS.map(path=>new URL(path,self.registration.scope).href));
