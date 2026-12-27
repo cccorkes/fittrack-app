@@ -253,3 +253,26 @@ h1{font-size:24px;line-height:1.1;margin:0;font-weight:700}.subtitle,.muted{colo
  .pe-order strong,.pe-footer button{font-size:14px}
  .pe-template strong{font-size:13px}
 }
+
+/* Template changes, shared by the diary, library and program preview. */
+.tu-offer{margin:10px 0}
+.tu-preview{margin-top:14px}
+.tu-modal .modal{display:flex;flex-direction:column;max-height:92dvh;overflow:hidden}
+.tu-modal .editor-modal-header{margin-bottom:6px}
+.tu-scroll{min-height:0;overflow:auto;overscroll-behavior:contain}
+.tu-section{margin-top:16px;overflow-wrap:anywhere}
+.tu-section+.tu-section{border-top:1px solid var(--line);padding-top:16px}
+.tu-section .row small{flex:none}
+.tu-section small,.tu-usage{display:block;color:var(--muted);font-size:13px;line-height:1.4}
+.tu-usage summary{padding:10px 0;color:var(--accent-text)}
+.tu-usage div{padding:3px 0}
+.tu-group{background:var(--panel2);border-radius:14px;padding:4px 12px;margin:8px 0}
+.tu-group strong{display:block;padding:8px 0 3px;font-size:15px}
+.tu-group label{display:flex;align-items:center;gap:12px;min-height:46px;padding:7px 0;font-size:14px}
+.tu-group label+label{border-top:1px solid var(--line)}
+.tu-group input[type=checkbox]{flex:none;width:22px;height:22px;margin:0;padding:0;accent-color:var(--accent);outline:revert}
+.tu-group b{color:var(--accent-text);margin-left:5px;white-space:nowrap}
+.tu-group select{margin-bottom:8px;min-height:44px;font-size:16px}
+.tu-footer{display:grid;grid-template-columns:2fr 3fr;gap:8px;padding-top:12px}
+.tu-footer button{font-size:15px;min-height:46px;padding-inline:5px}
+.tu-footer button:disabled{opacity:.42}
